@@ -469,3 +469,26 @@ Purpose: confirm the winning policy (absolute) without oracle k, and test its ti
 - periodic-refresh baseline.
 
 **Later or optional:** continuous noise tracking; a degree/persistence null model for the score.
+
+## 2026-10-15: Evidence freeze and corrections
+
+- **Code freeze.** Commit `743a44a` holds the code that produced every Week 4 and 4b report. Their manifests record the Week 3 commit with `code_dirty: true`; rerunning three saved runs at `743a44a` (confirmation absolute and fixed 6% on seed 301; Week 4b fixed 5% on seed 201) reproduced every non-timing column exactly. New manifests also record `worktree_sha256` (a hash of uncommitted changes) and `rng_scheme`.
+- **Verdict correction.** `e4b_confirm.py` applied the Week 4b combined rule to every comparison. Each comparison is now judged by its own declared criterion (`dgc.metrics.verdicts`, regression test `tests/test_verdicts.py`):
+
+| Confirmation comparison (seeds 301–320, elbow k) | Δ NMI [95% CI] | Recomputed-row ratio | Criterion | Verdict |
+|---|---|---|---|---|
+| absolute vs fixed 6% (primary) | −0.0016 [−0.0037, +0.0005] | 0.94 | superiority | **not shown** (previously mislabelled "saves work") |
+| absolute vs fixed 10% | −0.0044 [−0.0065, −0.0023] | 0.77 | non-inferiority, 0.005 | **inconclusive** |
+| absolute vs its random-timing replay | +0.0477 [+0.0438, +0.0515] | 1.00 | descriptive | no verdict |
+
+  - The primary result is not evidence of equivalence: the interval allows up to 0.0037 NMI loss.
+  - The replay result supports good timing relative to a randomly shuffled *uneven* schedule. It is not a comparison with even (constant) updating.
+  - Work here is recomputed node rows, not runtime.
+  - Fixed 6% was the validation-selected comparator, not the best fixed policy overall.
+- **Results needing reruns before reporting** (they predate the per-phase RNG, `rng_scheme` absent): E1 (2026-10-10), E2/E3 pilots and estimator selection (2026-10-12), and the original Week 4 grid (superseded by the 2026-10-13 rerun). Week 4b, the confirmation and the rerun E4/E5 grid are post-correction.
+
+### Oracle/causal k diagnostic (protocol fixed before running)
+- **Question:** is the drop from +0.027 (absolute vs fixed 5%, Week 4b, oracle k, seeds 201–220) to a tie with fixed 6% (confirmation, elbow k, seeds 301–320) due to the budget (5% vs 6%), the community-count mode, or the sequences?
+- **Design:** a full factorial on identical sequences, paired by seed. Policies are fixed 5%, fixed 6% and absolute (τ = 0.1087, identical under both k modes). The k modes are oracle and elbow. The seeds are 101–110, 201–220 and 301–320, 300 runs in all. Every seed set has been inspected before, so this is diagnosis only; oracle k is diagnostic only.
+- **Recorded per step:** k_t (new column `k`), selected nodes, recomputed rows, NMI and ARI.
+- **Reading:** each factor's effect is a paired contrast with the other held fixed, computed within each seed set and pooled. Sequence variation is judged by whether the same contrast differs between seed sets, not by comparing different seeds directly.
