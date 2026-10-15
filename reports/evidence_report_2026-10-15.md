@@ -3,6 +3,7 @@
 **Scope of this report.** It covers Parts 1 and 2 of the revised phase: freezing and correcting the evidence, and the bounded diagnostic. Part 3's protocol is a **draft for approval** (§5), not yet frozen or run. Parts 4 and 5 have not started; §6 lists what already exists.
 
 **Code state.** Branch `week4-adaptive-budget`:
+
 - `743a44a` freezes Weeks 4 and 4b;
 - `cd0d1ee` fixes the verdicts and records provenance;
 - `da07653` adds the diagnostic protocol and script, committed before any run;
@@ -49,6 +50,7 @@ The verdict logic now lives in `src/dgc/metrics/verdicts.py`. It takes an explic
 **Question.** Why did +0.027 (absolute vs fixed 5%, oracle k, seeds 201–220) become a tie with fixed 6% (elbow k, seeds 301–320)? Three explanations were possible: the budget, the community-count mode, or the sequences.
 
 **Design (fixed before running).**
+
 - A full factorial on identical sequences, paired by seed: {fixed 5%, fixed 6%, absolute} × {oracle k, elbow k} × seeds 101–110, 201–220 and 301–320. That is 300 runs, with per-phase random streams.
 - τ = 0.1087, which is identical under both k modes.
 - Every seed set had been inspected before, so this is diagnosis only. Oracle k is diagnostic only.
@@ -71,6 +73,7 @@ The verdict logic now lives in `src/dgc/metrics/verdicts.py`. It takes an explic
 | 301–320 | +0.021 / −0.001 | +0.020 / −0.002 |
 
 **Diagnosis.**
+
 1. **It is the comparator budget.** The gain over fixed 5% reproduces in every seed set and under both k modes. The tie with fixed 6% also holds everywhere. The result weakened because the confirmation protocol chose 6%, not because of causal k or the sequences.
 2. **Causal k costs little in this setting.** The elbow estimate is off by one (9 or 11) on 3% of snapshots, and costs at most 0.002 NMI.
 3. **Sequence variation is small.** Each contrast's seed-set means agree within their intervals.
@@ -117,12 +120,14 @@ From the diagnostic runs' per-phase timings. These were measured with 8 concurre
 The harder setting is fixed by a standard difficulty step (mixing ratio) before any method is run. It is not searched.
 
 **Policies.**
+
 - Fixed μ ∈ {2, 3, 4, 5, 6, 8, 10, 16}% (16% for context), plus full updating.
 - Absolute (α = 0.01), with τ calibrated on quiet validation sequences of the same noise level. τ's noise-level dependence is a stated assumption; warm-up calibration is Week 5's item.
 
 **Seeds.** Validation 401–410; fresh test 501–530 (n = 30). All are paired, with per-phase random streams.
 
 **Comparators, chosen on validation per regime and frozen before test:**
+
 - **Cost-matched:** the smallest grid μ whose validation recomputed rows are at least the adaptive rule's. Criterion: superiority (CI above 0, row ratio ≤ 1).
 - **Quality-matched:** the smallest grid μ whose validation NMI is at least the adaptive rule's. Criterion: non-inferiority within 0.005. A saving counts as *meaningful* only if the row ratio is ≤ 0.90 **and** the runtime ratio is ≤ 0.90.
 - Every fixed point is shown on the curves. The validation-selected comparators are marked separately from the best fixed point in hindsight on test.
@@ -150,6 +155,7 @@ The harder setting is fixed by a standard difficulty step (mixing ratio) before 
 **Recommendation.** Approve or amend §5, then run Part 3 together with the Part 4 controlled timing pass. Start Part 5's event tables from existing outputs alongside.
 
 **Risks.**
+
 1. **Generator dependence.** Adaptive benefit may exist only in synthetic demand patterns we design. Real-data evidence (E8) is the guard.
 2. **Shared work.** Landmark work dominates rows (and possibly runtime), so a node budget may not translate into compute savings at all. Part 4 may redirect the contribution toward landmark policy or refresh.
 3. **τ is noise-level specific.** Warm-up calibration is unproven.
