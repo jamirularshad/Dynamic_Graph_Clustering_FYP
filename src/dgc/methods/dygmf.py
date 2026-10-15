@@ -30,6 +30,9 @@ SCORERS = ("eq14", "one_step", "ewma", "profile", "combined", "random")
 # so a policy that changes how many nodes are updated cannot shift the random choices of
 # any other phase or later snapshot (paired comparisons across budgets stay aligned).
 RNG_PHASES = ("elbow", "centres", "score", "landmark_init", "separated", "readout")
+# Recorded in every manifest. Runs before Week 4b drew all phases from one shared
+# generator, so their method outputs reproduce only at their own commits.
+RNG_SCHEME = "per-phase-v1"
 
 
 @dataclass(frozen=True)
@@ -374,7 +377,7 @@ class DyGMFCore:
         timings["landmarks"] = time.perf_counter() - start
 
         tick = time.perf_counter()
-        self.last_budget, self.diagnostics = {}, {}
+        self.last_budget, self.diagnostics = {}, {"k": frame.k}
         if self.prev is None:
             dynamic, selected = np.ones(n, dtype=bool), np.zeros(n, dtype=bool)
         else:

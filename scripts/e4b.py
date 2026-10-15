@@ -22,13 +22,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from dgc.metrics.verdicts import verdict
+
 CONFIG = "configs/e4b_mixed.yaml"
 VALIDATION, TEST = range(101, 111), range(201, 221)
 RESULTS, REPORTS = Path("results"), Path("reports")
 QUANTILES = (0.84, 0.90, 0.95)
 ALPHAS = (0.01, 0.05, 0.10)
 FIXED = {"mu0.05": 0.05, "mu0.10": 0.10, "mu0.16": 0.16}
-TOLERANCE = 0.005
 
 
 def taus() -> dict[float, float]:
@@ -187,16 +188,6 @@ def paired(runs: pd.DataFrame, policy: str, reference: str, column: str = "nmi")
     }
 
 
-def verdict(row: dict) -> str:
-    if row["work_ratio"] < 1 and row["ci_low"] > -TOLERANCE:
-        return "saves work"
-    if row["work_ratio"] <= 1 and row["ci_low"] > 0:
-        return "improves quality"
-    if row["ci_high"] < -TOLERANCE:
-        return "worse"
-    return "inconclusive"
-
-
 def report() -> None:
     runs = per_run(load("test"))
     summary = runs.groupby("policy").agg(["mean", "std"])
@@ -209,11 +200,14 @@ def report() -> None:
     for policy in adaptive + replay:
         for reference in FIXED:
             for column in ("nmi", "nmi_burst"):
-                row = paired(runs, policy, reference, column)
-                row["verdict"] = verdict(row) if column == "nmi" else ""
+                # The Week 4b protocol declared both outcomes for every comparison.
+                criterion = "either" if column == "nmi" else "descriptive"
+                row = paired(runs, policy, reference, column) | {"criterion": criterion}
+                row["verdict"] = verdict(row, criterion)
                 rows.append(row)
     for policy in replay:
-        rows.append(paired(runs, selection()["best"], policy) | {"verdict": "timing effect"})
+        row = paired(runs, selection()["best"], policy) | {"criterion": "descriptive"}
+        rows.append(row | {"verdict": "timing effect"})
     comparisons = pd.DataFrame(rows)
     comparisons.round(4).to_csv(REPORTS / "e4b_paired.csv", index=False)
     cols = ["nmi_mean", "nmi_std", "nmi_burst_mean", "nmi_quiet_mean", "updates_mean"]

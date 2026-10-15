@@ -16,7 +16,9 @@ import json
 
 import numpy as np
 import pandas as pd
-from e4b import REPORTS, command, load, paired, per_run, run_all, verdict
+from e4b import REPORTS, command, load, paired, per_run, run_all
+
+from dgc.metrics.verdicts import verdict
 
 VALIDATION, TEST = range(101, 111), range(301, 321)
 SWEEP = {"mu0.04": 0.04, "mu0.05": 0.05, "mu0.06": 0.06, "mu0.07": 0.07}
@@ -75,15 +77,21 @@ def report() -> None:
     summary.columns = [f"{a}_{b}" for a, b in summary.columns]
     summary = summary.sort_values("updates_mean")
     summary.round(4).to_csv(REPORTS / "e4b_confirm_test.csv")
+    # Each comparison is judged by the criterion the confirmation protocol declared
+    # for it (design log, 2026-10-13): superiority for the primary, the 0.005
+    # non-inferiority rule against fixed 10%, and no verdict for the offline replay.
+    plan = (
+        (chosen["comparator"], "primary", "superiority"),
+        ("mu0.10", "secondary", "noninferiority"),
+        ("replay_mean", "secondary", "descriptive"),
+    )
     rows = []
-    for reference, role in ((chosen["comparator"], "primary"), ("mu0.10", "secondary")):
+    for reference, role, criterion in plan:
         for column in ("nmi", "nmi_burst"):
-            row = paired(runs, "absolute", reference, column) | {"role": role}
-            row["verdict"] = verdict(row) if column == "nmi" else ""
+            judged = criterion if column == "nmi" else "descriptive"
+            row = paired(runs, "absolute", reference, column)
+            row |= {"role": role, "criterion": judged, "verdict": verdict(row, judged)}
             rows.append(row)
-    for column in ("nmi", "nmi_burst"):
-        row = paired(runs, "absolute", "replay_mean", column)
-        rows.append(row | {"role": "secondary", "verdict": "timing" if column == "nmi" else ""})
     comparisons = pd.DataFrame(rows)
     comparisons.round(4).to_csv(REPORTS / "e4b_confirm_paired.csv", index=False)
     print(summary.round(4).to_string())
