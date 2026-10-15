@@ -88,3 +88,44 @@ def test_generator_rejects_bad_schedule():
     bad = SyntheticConfig(2, 5, 3, 0.5, 0.0, events=[ScheduledEvent(0, "birth")])
     with pytest.raises(ValueError):
         generate(bad, seed=0)
+
+
+def churn(a, b):
+    return len(a.edges ^ b.edges) / len(a.edges | b.edges)
+
+
+def test_edge_persistence_controls_edge_noise():
+    """p = 1 with no moves gives identical snapshots; p = 0 redraws every pair."""
+    still = SyntheticConfig(4, 20, 3, 0.4, 0.02, edge_persistence=1.0)
+    snapshots, _ = generate(still, seed=3)
+    assert snapshots[0].edges == snapshots[1].edges == snapshots[2].edges
+    noisy, _ = generate(SyntheticConfig(4, 20, 3, 0.4, 0.02), seed=3)
+    half, _ = generate(SyntheticConfig(4, 20, 3, 0.4, 0.02, edge_persistence=0.5), seed=3)
+    assert churn(noisy[0], noisy[1]) > churn(half[0], half[1]) > 0
+
+
+def test_edge_persistence_redraws_pairs_whose_membership_changed():
+    moving = SyntheticConfig(4, 20, 2, 0.4, 0.0, move_fraction=0.25, edge_persistence=1.0)
+    snapshots, ann = generate(moving, seed=5)
+    moved = {n for n in ann.labels[1] if ann.labels[0][n] != ann.labels[1][n]}
+    assert moved
+    changed_edges = snapshots[0].edges ^ snapshots[1].edges
+    assert changed_edges and all(u in moved or v in moved for u, v in changed_edges)
+
+
+def test_bursts_follow_their_schedule_and_leave_other_configs_unchanged():
+    from dataclasses import replace
+
+    from dgc.data.synthetic import burst_schedule
+
+    mixed = SyntheticConfig(
+        4, 20, 30, 0.4, 0.02, burst_start_prob=0.2, burst_length_max=3, burst_fraction=0.2
+    )
+    move = burst_schedule(mixed, seed=4)
+    assert set(move.values()) == {0.0, 0.2}
+    snapshots, ann = generate(mixed, seed=4)
+    for t in range(1, 30):
+        moved = sum(ann.labels[t - 1][n] != ann.labels[t][n] for n in ann.labels[t])
+        assert (moved > 0) == (move[t] > 0)
+    plain = SyntheticConfig(4, 20, 6, 0.4, 0.02, move_fraction=0.05)
+    assert generate(plain, 7) == generate(replace(plain, burst_length_max=4), 7)

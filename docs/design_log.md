@@ -227,3 +227,245 @@ The birth/death benchmark (about 100k nodes and 2M edges per snapshot) is too la
 - **Decision:** the community-profile score is frozen as the estimator for the allocation experiments (E4, E5), using the selection rule fixed beforehand (mean validation NMI across both regimes). The ranking matches the test pilot, so the choice is not seed-specific.
 - **Known weakness, carried forward:** profile is the weakest scorer under abrupt events. The combined score stays the fallback if E4's abrupt regimes show this matters.
 - **Timing caveat:** the validation and test grids ran while the machine was heavily loaded (load average about 10; the validation grid got 29% CPU and took 21 min). Wall-clock times from these pilots are unreliable and must not be used for efficiency claims. E5 timings will be measured on a quiet machine with thread settings pinned.
+
+## 2026-10-13: Week 4, adaptive budgets (E4) and first E5 curves
+
+### Implementation
+- `methods/budget.py`, selected by `DyGMFConfig.budget`. Every rule takes the scores of the selectable (non-mandatory) nodes and the number of active nodes.
+  - `fixed`: ceil(μ · n_active), the published setting, with no caps. This is the same count as Weeks 2–3, so earlier results are unchanged.
+  - `median_mad`: nodes with score > median + k · MAD (strict `>`; k = 2). This is the original proposal's rule.
+  - `past_calibrated`: nodes whose score exceeds the q-quantile of the scores pooled over the previous `window` snapshots (q = 0.84, window = 3). With no history yet, it requests the fixed budget. Scores join the history only after the budget for t exists.
+  - Both adaptive rules are clipped to [ceil(0.02 n), floor(0.6 n)].
+  - All settings were declared in the configs before any E4 run. None was tuned on the test seeds.
+- `StepResult` gains `raw_candidates`, `requested_budget`, `actual_budget` and `cap_exception`, and `per_snapshot.csv` records them.
+  - In Week 4, mandatory (new or reappearing) nodes are updated on top of the budget.
+  - `cap_exception` flags steps where the mandatory nodes alone exceed the maximum cap. Week 5 deducts mandatory work from a cost allowance.
+- The budget history is part of the checkpoint state. Both adaptive rules were added to the online contract tests (no future access, no label leakage, exact resume, determinism).
+- Threshold tests (`tests/test_budget.py`):
+  - **Uniform scores under median/MAD:** gives raw = 0, while the minimum cap still requests 2 nodes.
+  - **Low-change history followed by a uniform jump:** past calibration selects every node (capped at 60%), while median/MAD selects none.
+  - **Sustained high change:** after the window fills, past calibration falls back to about (1 − q) · n. This is recorded as the rule's known behaviour, not asserted away.
+- Generator: `edge_persistence` p keeps the t−1 state of a node pair whose same-community status did not change, with probability p. Pairs whose membership changed are always redrawn.
+- Runner: each step now records the **realised** change.
+  - `edge_churn`: |E_t △ E_{t−1}| / |E_t ∪ E_{t−1}|
+  - `true_change`: the share of nodes in V_t ∪ V_{t−1} that arrived, departed or changed reference community
+
+### Data and protocol
+- Configs `configs/e4_{stable,noise,gradual,abrupt}.yaml`: the same planted graphs as E2/E3 (10 × 40 nodes, p_in 0.25, p_out 0.0068), but over 12 snapshots, with the community-profile score frozen from Week 3 and oracle k.
+- Run with `scripts/run_e4_e5.sh`; `scripts/e4_e5_report.py` builds the tables and figures. Test seeds 1–3, 96 runs.
+
+| Regime | Setup | Realised edge churn | Realised true change |
+|---|---|---|---|
+| stable | no moves, p = 0.9 | 0.15 | 0 |
+| noise | no moves, p = 0 (every pair redrawn) | 0.89 | 0 |
+| gradual | 5% moved per step, p = 0.9 | 0.27 | 0.05 each step |
+| abrupt | merge t4, split t6, birth t8, death t10, p = 0.9 | 0.15 quiet, 0.17–0.27 at events | 0.20 / 0.10 / 0.09 / 0.05 at events, 0 between |
+
+### E4 pilot (test seeds 1–3; `reports/e4_regimes.csv`, `reports/figures/e4_timeline.png`)
+"Selected" is the mean actual budget as a share of active nodes (t ≥ 1). "Updated" adds mandatory and freed landmark rows.
+
+| Regime | Policy | Mean NMI | Selected | Updated | Selected at change / quiet steps |
+|---|---|---|---|---|---|
+| stable | fixed 16% | 0.992 ± 0.009 | 16% | 23% | — / 16% |
+| stable | median/MAD | 0.997 ± 0.002 | 42% | 47% | — / 42% |
+| stable | past-calibrated | 0.998 ± 0.001 | 16% | 23% | — / 16% |
+| noise | fixed 16% | 0.998 ± 0.001 | 16% | 36% | — / 16% |
+| noise | median/MAD | 0.998 ± 0.002 | 11% | 32% | — / 11% |
+| noise | past-calibrated | 0.998 ± 0.002 | 16% | 35% | — / 16% |
+| gradual | fixed 16% | 0.974 ± 0.020 | 16% | 27% | 16% / — |
+| gradual | median/MAD | 0.987 ± 0.011 | 11% | 22% | 11% / — |
+| gradual | past-calibrated | 0.973 ± 0.010 | 16% | 27% | 16% / — |
+| abrupt | fixed 16% | 0.959 ± 0.006 | 16% | 25% | 16% / 16% |
+| abrupt | median/MAD | 0.968 ± 0.007 | 42% | 48% | 42% / 42% |
+| abrupt | past-calibrated | 0.966 ± 0.005 | 16% | 24% | 20% / 13% |
+| abrupt | full update (μ = 1) | 0.986 ± 0.005 | 99% | 100% | — |
+
+Past calibration in the abrupt regime, mean selected share by event: merge 33%, split 10%, birth 26%, death 13% (quiet steps 7–19%). No cap exceptions occurred: the largest arrival, a birth of 40 nodes among 440, is 9%.
+
+### First E5 curves (`reports/e5_curves.csv`, `reports/figures/e5_curves.png`)
+Fixed μ ∈ {5, 10, 16, 25, 50, 100}%, with mean NMI against cumulative node updates over t ≥ 1.
+- Stable and noise: every μ gives 0.990–0.999, so even 5% (650 updates against 4,400 for full updating) loses nothing measurable.
+- Gradual and abrupt: NMI is not monotone in μ below 50% (abrupt: 5% gives 0.947, 10% 0.964, 16% 0.959, 25% 0.952, 50% 0.971, 100% 0.986). Three-seed noise from k-means and landmark sampling is as large as the budget effect, so only full updating clearly separates.
+
+### Preliminary findings (3 seeds; not yet results)
+1. **Median/MAD is degenerate on community-profile scores.**
+   - When most nodes' neighbour profiles are unchanged (stable and abrupt, p = 0.9), most scores are exactly 0. The median and MAD are then 0, and every node with any edge change is a candidate.
+   - It selects 42% in stable phases, 2.6× the fixed budget, with no gain. Its budget is flat across abrupt events (42% at change steps, 42% at quiet ones), so it does not respond to change.
+   - It only behaves like a threshold under noise or gradual change, where scores are continuous. There it selects 11% and does slightly better than fixed in the gradual regime (0.987 vs 0.974, within the seed spread).
+2. **Past calibration responds to change but does not save work.**
+   - It moves budget to change steps (20% vs 13% at quiet steps; merge 33%, birth 26%). At the same total work as fixed 16%, it gives a small NMI gain under abrupt events (0.966 vs 0.959).
+   - Being relative to its own history, it settles at about 1 − q = 16% in any steady state, including stable and noise. So it never drops to near zero when nothing changes, and under sustained change (gradual) it is identical to fixed.
+3. **Splits are invisible to the community-profile score.** A split node's neighbours were all in one community at t−1, so its profile barely moves. Past calibration selects *less* than fixed at the split (10%).
+   - After the split, every selective policy plateaus at 0.92–0.95 NMI, while full updating recovers to 0.99.
+   - This is the same frozen-embedding drift seen in the Week 2 planted pilot. It is direct motivation for the refresh policy (RQ3, E6) rather than something a budget rule can fix.
+4. **Fixed 16% overspends when nothing changes.** In the stable and noise regimes, 5% matches full updating. What adaptivity could save here comes from *lowering* the budget in quiet phases, which neither rule does.
+5. **Cost accounting:** realised updates exceed the selected share by 7–20 points (mandatory nodes and freed landmark rows, as in Weeks 2–3), and most of all under noise, where landmarks are reselected. E5's cost model must use realised counts.
+
+### Carried forward
+- **Rule to compare in Week 5:** past calibration with an absolute floor, meaning a score must also exceed a noise level estimated on stable validation sequences. It could keep the change response and also drop the budget in quiet phases. It is not built here (week-by-week rule).
+- **Decision for the user:** which adaptive rule E5 builds on. The evidence above favours past calibration over median/MAD.
+- **The E5 curves need more seeds** (or longer sequences) before the non-monotone region can be read.
+
+## 2026-10-13: Week 4b, review response and pre-registered protocol
+
+Astra reviewed the Week 4 briefing (relayed by the user). The review was adopted with the reservations noted under "Not adopted" below. This entry was written **before** any Week 4b run.
+
+### Checks and fixes adopted
+- **Random streams (fixed).**
+  - Before this change, the factorisation drew `rng.random((len(dyn), n_u))` and `rng.permutation(len(dyn))` from one shared generator. A policy that updated a different number of nodes therefore shifted every later random choice (landmark centres, k-means read-out, initialisations).
+  - Each random phase of each snapshot now has its own stream, keyed by (seed, t, phase) (`RNG_PHASES` in `methods/dygmf.py`). A test checks that two budgets give identical landmarks at every snapshot.
+  - The generated data is unchanged (dataset hashes verified against saved manifests). Method outputs change slightly, so the Week 2–4 numbers are reproducible only at their recorded commits, and the E4 grid is rerun below.
+- **Recompute breakdown.** Per step, the diagnostics record `n_mandatory`, `n_selected` and `n_landmark_only` (free landmark rows that were neither mandatory nor selected). These three are disjoint and sum to `n_updated` (tested).
+- **Coordinate check.** Static rows keep their old embedding, while free landmark rows are re-initialised and re-estimated, so the latent axes could permute between steps. Per step, the diagnostics record:
+  - `anchor_fraction`: the share of landmark rows kept fixed;
+  - `coord_cosine`: the mean cosine between old and new factor rows of re-estimated landmarks that existed before;
+  - `coord_cosine_matched`: the same after the best column permutation.
+
+  A large matched-minus-raw gap would mean the axes were permuted.
+- **Score shape.** Per step, the diagnostics record `score_zero_frac`, `score_pos_median` and `score_pos_q90` over the selectable nodes.
+- **New budget rules.**
+  - `absolute` (score > τ)
+  - `past_absolute` (score > max(Q_q(history), τ))
+  - `replay` (a fixed count per step, for the offline timing control)
+- **Mixed-demand sequences.** `configs/e4b_mixed.yaml`: 50 snapshots, fixed population and community count, so oracle k is constant and carries no event information. Random bursts (start probability 0.1, 1–6 steps, 6% of nodes moved per step) alternate with quiet steps, and the burst timing is drawn from the graph seed.
+
+### Protocol (fixed before running)
+- **τ calibration:**
+  - Run fixed 16% on the mixed config with bursts disabled (no membership change), validation seeds 101–110.
+  - Pool the selectable nodes' scores over t ≥ 1 and set τ_α = Q_{1−α} for α ∈ {0.01, 0.05, 0.10}.
+- **Validation grid** (mixed config, seeds 101–110):
+  - fixed μ ∈ {5, 10, 16}%
+  - `past_calibrated` with q ∈ {0.84, 0.90, 0.95}
+  - `absolute` with α ∈ {0.01, 0.05, 0.10}
+  - `past_absolute` with every (q, α) pair
+- **Selection rule:** for each adaptive family, pick the setting with the highest mean validation NMI among those whose mean recomputed node updates (`n_updated`, t ≥ 1) do not exceed fixed 10%'s. If no setting qualifies, pick the one with the fewest updates.
+- **Test** (mixed config, fresh seeds 201–220, paired by seed): fixed 5/10/16%, full update, the three selected adaptive settings, and a random-timing control. The control replays the best adaptive setting's per-step selected counts in a seeded random permutation; it is labelled offline because it uses the finished run.
+- **Primary comparison:** each adaptive setting against fixed 10%. Report the paired difference in mean NMI per sequence, with a 95% t-interval from the standard deviation of the paired differences, together with the ratio of recomputed updates. Secondary comparisons are against fixed 5% and 16%, plus NMI within burst windows (burst steps and the 2 steps after).
+- **Pre-declared tolerance:** 0.005 NMI. An adaptive rule "saves work" if it uses fewer updates than a fixed policy and its CI lower bound against that policy is above −0.005. It "improves quality" if it uses no more updates and its CI lies above 0. Otherwise the result is "inconclusive" or "no benefit", as the interval shows.
+- **Robustness:** fixed 10% and the best adaptive setting rerun on the test seeds with elbow k (no oracle).
+- **Seeds 1–3** from Week 4 are now exploratory only.
+
+### Split diagnostic (feeds Week 6)
+- Isolated merge, isolated split and a quiet control, validation seeds 101–105.
+- Budgets 16%, 50% and 100%, plus an offline run that also forces the planted split community's nodes to update.
+- Recorded alongside: the internal-density drop of each t−1 predicted community, computed by the evaluator.
+
+### Not adopted, or deferred
+- **Mixture models and CUSUM:** deferred, as the review advised.
+- **Median/MAD:** not carried into the new grid. Its failure is mechanical (a zero threshold when most scores are 0), so more seeds would not change it.
+- **Random edge loss without membership change:** the generator has no such event. The noise-only regime of the rerun E4 grid serves as the structural false-alarm control instead.
+
+## 2026-10-13: Week 4b results
+
+All runs below use the per-phase random streams. Tables: `reports/e4b_*.csv`, `reports/split_diagnostic.csv`, and the rerun `reports/e4_regimes.csv` and `reports/e5_curves.csv`.
+
+### τ calibration (validation seeds 101–110, 196,000 quiet scores; `reports/e4b_tau_calibration.csv`)
+τ_0.01 = 0.109, τ_0.05 = 0.070 and τ_0.10 = 0.053. 27% of the quiet scores are exactly 0.
+
+### Selection (validation; `reports/e4b_validation.csv`, `reports/e4b_selection.json`)
+- **Limit:** fixed 10% used 3,828 recomputed nodes.
+- **Chosen:** past `q0.95` (0.965), absolute `α0.01` (0.974), and past+absolute `q0.84, α0.05` (0.978, the best of the three).
+- **Note:** `pastabs_q0.84_a0.01` is identical to `abs_a0.01`, because τ_0.01 exceeds the 84th percentile of the history at every step.
+
+### Test (seeds 201–220, paired; `reports/e4b_test.csv`, `reports/e4b_paired.csv`)
+| Policy | Mean NMI | NMI in burst windows | Recomputed nodes | of which selected | of which landmark-only | Selected per step at change / quiet |
+|---|---|---|---|---|---|---|
+| fixed 5% | 0.956 ± 0.014 | 0.937 | 2,936 | 980 | 1,956 | 20 / 20 |
+| **absolute α0.01** | **0.982 ± 0.007** | **0.982** | 2,965 | 1,021 | 1,944 | 46 / 8 |
+| past q0.95 | 0.974 ± 0.011 | 0.968 | 3,217 | 1,306 | 1,911 | 45 / 18 |
+| past+absolute q0.84 α0.05 | 0.983 ± 0.007 | 0.984 | 3,781 | 1,967 | 1,814 | 82 / 19 |
+| random-timing control (offline) | 0.966 ± 0.008 | 0.950 | 3,793 | 1,967 | 1,826 | 40 / 40 |
+| fixed 10% | 0.985 ± 0.006 | 0.984 | 3,794 | 1,960 | 1,834 | 40 / 40 |
+| fixed 16% | 0.986 ± 0.005 | 0.985 | 4,817 | 3,136 | 1,681 | 64 / 64 |
+| full update | 0.993 ± 0.002 | 0.993 | 19,600 | 19,600 | 0 | 400 / 400 |
+
+Paired differences in mean NMI per sequence, with 95% CIs (n = 20):
+| Comparison | Δ NMI [95% CI] | Work ratio | Pre-declared verdict |
+|---|---|---|---|
+| absolute vs fixed 5% | **+0.027 [+0.022, +0.031]** (bursts +0.045) | 1.01 | "inconclusive": it used 1% more work, so the "no more updates" condition failed narrowly |
+| absolute vs fixed 10% | −0.002 [−0.004, −0.001] | **0.78** | **saves work** (within the 0.005 tolerance) |
+| past+absolute vs fixed 10% | −0.001 [−0.003, +0.000] | 0.997 | saves work by the pre-declared rule, but the saving is only 0.3%, which is practically negligible (corrected 2026-10-13 after review: first reported here as "inconclusive") |
+| past+absolute vs fixed 16% | −0.003 [−0.004, −0.001] | 0.78 | saves work |
+| past q0.95 vs fixed 10% | −0.011 [−0.014, −0.007] | 0.85 | worse |
+| past+absolute vs its random-timing replay | **+0.017 [+0.014, +0.020]** | 1.00 | timing effect |
+
+- **Elbow k (no oracle; `reports/e4b_elbow.csv`):** past+absolute vs fixed 10% gives −0.002 [−0.003, −0.000] at a work ratio of 1.00. This matches the oracle-k result, so the conclusions do not depend on oracle k.
+- **Power:** sd of the paired differences is 0.003–0.011, so 20 pairs resolve about 0.002–0.005. That is enough for the comparisons above.
+
+### Diagnostics (`reports/e4b_diagnostics.csv`)
+- **Coordinates.** For the selective policies, 71–78% of landmark rows are kept fixed. The raw row cosine is 0.89–0.93 and the matched cosine 0.94–0.95, so the axes stay almost aligned and frozen rows remain comparable.
+  - Under full update (no anchors) the raw cosine drops to 0.09 while the matched cosine is 0.79, so the axes do permute. That is harmless there, since every row is recomputed.
+  - The concern is therefore real in principle but small for selective policies. The largest gap is 0.067, at fixed 5%.
+- **Accounting.** Landmark-only recomputation is 1,700–1,950 nodes per sequence for every selective policy: **50–66% of all recomputed work, regardless of the budget.** The budget controls less than half of the actual work. Week 5's cost model must treat landmark re-selection as a separate, budget-independent cost (and possibly a lever of its own).
+
+### Rerun E4 regimes (seeds 1–3) with the absolute rule (τ_0.01)
+- The Week 4 conclusions hold under the new streams: median/MAD selects 42% when quiet, and past calibration settles at about 16% (abrupt 0.963 vs fixed 0.958). Individual values moved by up to 0.01 (gradual fixed 0.974 → 0.984), which shows how noisy 3 seeds are.
+- **τ does not transfer across noise levels**, as the review warned.
+  - **noise-only (p = 0):** absolute selects 60% (the maximum cap), because every score exceeds a τ calibrated at p = 0.9.
+  - **stable:** 2% (minimum cap), NMI 0.979 vs 0.988 for fixed 16% at half the work.
+  - **gradual:** 9% (0.983 vs 0.984 at 22% less work).
+  - **abrupt:** 7% at change vs 2% when quiet (0.955 vs 0.958 at 41% less work).
+
+### Split diagnostic (validation seeds 101–105; `reports/split_diagnostic.csv`)
+| Event at t4 | fixed 16% | 50% | 100% | 16% + planted nodes forced (offline) | Density drop at event / quiet max |
+|---|---|---|---|---|---|
+| split | 0.978 | 0.981 | 0.985 | 0.980 | **0.48** / 0.09 |
+| merge | 0.952 | 0.968 | 0.978 | 0.948 | 0.05 / 0.06 |
+| quiet | 0.997 | 0.996 | 0.998 | — | — / 0.06 |
+
+(Mean NMI over t ≥ 4.)
+
+### Findings (supersede the Week 4 preliminary findings where they differ)
+1. **Adaptive timing pays off when the budget is tight.**
+   - At about 5% selected, the absolute rule beats fixed 5% by +0.027 NMI (+0.045 in burst windows) at the same work.
+   - It matches fixed 10% within 0.002 using 22% less work.
+   - Replaying the same counts at random times loses 0.017. So *when* updates happen matters, and the score-driven rule times them well.
+2. **When the budget is not tight, an even spread is as good.** At about 10% selected, past+absolute matches fixed 10% within tolerance, saving only 0.3% of the work (with oracle and elbow k alike). Fixed spreading already gives bursts enough updates. The gain from adaptivity is concentrated at the low-budget end of the quality–work curve.
+3. **The gain comes from the absolute threshold.** Past calibration alone is worse than fixed 10% at 15% less work. The rolling quantile adds little on top of τ (validation `pastabs_q0.84_a0.01` = `abs_a0.01`).
+4. **τ is noise-level specific.** Calibrated at 90% edge persistence, it hits the 60% cap when every edge is redrawn. A deployable rule needs τ tied to the current noise level. Candidates for Week 5: estimate τ online from a robust statistic of the score distribution, or calibrate per dataset on an initial warm-up window, stated as an assumption.
+5. **The budget controls less than half of the work.** Landmark re-selection accounts for 50–66% of recomputation whatever the budget. Real savings need Week 5 to price landmark work, and possibly to stabilise landmarks.
+6. **Merges, not splits, cause the post-event plateau.** In isolation, a split costs little (0.978 vs 0.985 full), while a merge costs more (0.952 vs 0.978). Forcing the merged nodes to update does not help (0.948), but larger budgets do. So the merge damage is not a selection miss: it is wider drift in the frozen embedding, which is a refresh question (Week 6).
+   - Week 4's "splits are invisible" attribution is therefore withdrawn: in the abrupt sequence the split followed a merge.
+   - The internal-density drop flags splits cleanly (0.48 vs ≤ 0.09) but not merges (0.05). A Week 6 trigger needs a merge signal as well, for example a rise in inter-community edge density between two t−1 communities.
+7. **The coordinate concern was checked.** Re-estimated landmark axes stay aligned with the old ones (matched minus raw cosine of 0.02–0.07) for the selective policies.
+
+### Thesis framing (updated)
+- Selecting *which* nodes to update gives the large gain (Week 3).
+- Choosing *how many* adds a measurable gain at tight budgets, through timing: +0.027 NMI over fixed 5% at equal work, or the same quality as fixed 10% with 22% fewer updates. Above that, it adds nothing over a well-chosen fixed budget.
+- Both statements hold within these planted, fixed-population sequences with a calibrated noise level. The τ-transfer failure is a stated limitation.
+
+## 2026-10-13: Week 4b, second review and confirmation protocol
+
+Astra reviewed the Week 4b follow-up (relayed by the user). Adopted corrections to wording and interpretation:
+- **Absolute vs fixed 5%:** it improves NMI by 0.027 with about 1% *more* recomputation. It is not "at the same work". The pre-declared verdict stays "inconclusive".
+- **Timing:** the random-timing replay established a timing effect for past+absolute only. The absolute rule's own replay is run below.
+- **Landmark overhead:** landmark-only updates dominate the recomputed-node *count*. Whether they dominate *runtime* is for Week 5 profiling to show.
+- **Merge damage:** "it spreads beyond the involved nodes" is not established. The diagnostic compared one forced update of the involved nodes against larger budgets held over several snapshots, so spatial extent and repair duration are confounded. Week 6 separates them (involved communities once, involved communities repeatedly, a temporary global increase, a full refresh).
+- **Coordinates:** the check excludes column permutation, not scaling or other changes in embedding geometry.
+- **Verdict error:** past+absolute vs fixed 10% meets the pre-declared "saves work" rule (work ratio 0.9967). I had misreported it as inconclusive; corrected above, noting that the saving is negligible.
+
+### Confirmation protocol (fixed before running)
+Purpose: confirm the winning policy (absolute) without oracle k, and test its timing mechanism directly.
+- **Causal k throughout:** `k_mode: elbow`.
+- **τ recalibrated under elbow k:** the same procedure as before (quiet validation sequences, seeds 101–110), with α = 0.01 fixed from the first selection.
+- **Validation (seeds 101–110, elbow k):** fixed μ ∈ {4, 5, 6, 7, 10}% and absolute (α = 0.01).
+- **Primary comparator, fixed now:** the smallest fixed μ in {4, 5, 6, 7}% whose mean validation work is at least the absolute rule's mean validation work.
+- **Primary comparison:** absolute vs that comparator. Paired difference in mean NMI per sequence, 95% t-interval, n = 20. The verdict is "improves quality" if the CI lower bound is above 0 and the mean work ratio is ≤ 1. No new work tolerance is introduced. If the realised test work ratio exceeds 1, that is reported as is.
+- **Secondary comparisons:**
+  - absolute vs fixed 10% ("saves work" rule with the 0.005 tolerance);
+  - absolute vs its own random-timing replay: 5 seeded permutations per sequence, averaged within each sequence before the paired analysis.
+- **Fresh test seeds 301–320.** Seeds 201–220 remain the Week 4b test set and are not reused for these designed-after-results checks.
+
+### Week 5 plan (adopted from the review; not started)
+1. Profile real execution time by phase: PMI, landmark selection, landmark factorisation, other factorisation, scoring/allocation, read-out. Fit uniform and degree/sparsity cost models from saved states, checked on held-out sizes.
+2. Cost-feasible allocation (score-only, score-per-cost, random feasible) under the current landmark policy. Shared and mandatory work H_t is deducted first, in the same cost units, without double counting.
+3. Only if profiling shows landmark work is a large share of runtime: a limited-turnover landmark policy (keep surviving landmarks, replace departed ones, cap extra replacements per step at a validation-chosen fraction), as a separate 2 × 2 ablation with the allocation policy.
+4. Per-sequence warm-up calibration of τ (5 or 10 snapshots, chosen on validation). Evaluate it on a membership-change × noise-level grid (including a low-to-high noise transition and change starting during warm-up), on fresh seeds.
+
+**Deferred to Week 6:**
+- merge trigger (rise in inter-community edge density between t−1 predicted communities, calibrated on the per-snapshot maximum over pairs);
+- repair-policy comparison;
+- random edge-loss control for the density-drop detector;
+- periodic-refresh baseline.
+
+**Later or optional:** continuous noise tracking; a degree/persistence null model for the score.

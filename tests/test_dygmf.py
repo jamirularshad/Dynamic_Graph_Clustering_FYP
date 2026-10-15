@@ -189,3 +189,15 @@ def test_causal_scorers_select_exactly_the_budget(data, scorer):
     result = core.process(snapshots[1], None)
     assert len(result.selected) == math.ceil(0.16 * len(snapshots[1].nodes))
     assert result.selected <= result.updated_nodes
+
+
+def test_realised_change_counts_moves_arrivals_departures_and_edge_churn():
+    from dgc.data.types import GraphSnapshot
+    from dgc.runner.run import _realised_change
+
+    prev = GraphSnapshot(0, frozenset({1, 2, 3, 5}), frozenset({(1, 2), (2, 3)}))
+    cur = GraphSnapshot(1, frozenset({1, 2, 3, 4}), frozenset({(1, 2), (3, 4)}))
+    row = _realised_change(prev, cur, {1: 0, 2: 0, 3: 1, 5: 1}, {1: 0, 2: 1, 3: 1, 4: 1})
+    # node 2 moved, node 4 arrived and node 5 departed, out of 5 nodes in either snapshot
+    assert row == {"edge_churn": 2 / 3, "true_change": 3 / 5}
+    assert _realised_change(None, cur, None, None) == {}

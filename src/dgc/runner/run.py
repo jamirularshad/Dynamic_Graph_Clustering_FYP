@@ -128,7 +128,9 @@ def _record(
     row: dict[str, Any] = {"t": snap.t, "available_at": available_at}
     row |= step_accounting(result, len(snap.nodes), len(lifecycle(prev, snap).arrived))
     row |= _quality(snap, result.labels, annotations.labels.get(snap.t))
-    row |= _selection(result, annotations.labels.get(snap.t - 1), annotations.labels.get(snap.t))
+    before, after = annotations.labels.get(snap.t - 1), annotations.labels.get(snap.t)
+    row |= _realised_change(prev, snap, before, after)
+    row |= _selection(result, before, after)
     out.rows.append(row)
     out.predictions[snap.t] = result.labels
     out.identities[snap.t] = identities
@@ -147,6 +149,26 @@ def _quality(snap: GraphSnapshot, pred: Partition, true: Partition | None) -> di
             "ari": pm.ari(true, pred),
             "nf1": pm.nf1(pm.communities(pred), pm.communities(true)),
         }
+    return row
+
+
+def _realised_change(
+    prev: GraphSnapshot | None,
+    snap: GraphSnapshot,
+    before: Partition | None,
+    after: Partition | None,
+) -> dict[str, float]:
+    """How much the data actually changed from t-1 to t, whatever the generator was
+    asked for: `edge_churn` is |E_t xor E_t-1| / |E_t or E_t-1|, and `true_change` the
+    share of nodes in V_t or V_t-1 that arrived, departed or changed reference community."""
+    if prev is None:
+        return {}
+    union = len(prev.edges | snap.edges)
+    row = {"edge_churn": len(prev.edges ^ snap.edges) / union if union else 0.0}
+    nodes = prev.nodes | snap.nodes
+    if before is not None and after is not None and nodes:
+        moved = sum(1 for n in snap.nodes if n in before and n in after and before[n] != after[n])
+        row["true_change"] = (moved + len(prev.nodes ^ snap.nodes)) / len(nodes)
     return row
 
 

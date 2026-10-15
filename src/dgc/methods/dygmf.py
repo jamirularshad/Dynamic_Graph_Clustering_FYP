@@ -16,14 +16,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 from sklearn.cluster import KMeans, kmeans_plusplus
 
 from dgc.data.types import GraphSnapshot
 from dgc.methods import scores as sc
 from dgc.methods.base import StepResult
+from dgc.methods.budget import BUDGET_RULES, BudgetRule
 
 EPS = 1e-10
 SCORERS = ("eq14", "one_step", "ewma", "profile", "combined", "random")
+# Each random phase of each snapshot draws from its own stream, keyed by (seed, t, phase),
+# so a policy that changes how many nodes are updated cannot shift the random choices of
+# any other phase or later snapshot (paired comparisons across budgets stay aligned).
+RNG_PHASES = ("elbow", "centres", "score", "landmark_init", "separated", "readout")
 
 
 @dataclass(frozen=True)
@@ -34,6 +40,8 @@ class DyGMFConfig:
     paper's r = 1000 is not used because the read-out needs r close to k.
     `scorer` picks the dynamic-node score: "eq14" is the paper's (it uses t+1 when the
     lookahead adapter supplies it); the others are causal estimators from `scores`.
+    `budget` picks how many nodes the score selects (`methods/budget.py`): "fixed" is
+    the paper's ceil(mu * n); the adaptive rules use the caps and their own settings.
     """
 
     r: int = 20
@@ -50,10 +58,20 @@ class DyGMFConfig:
     kmeans_iter: int = 100
     scorer: str = "eq14"
     ewma_gamma: float = 0.5
+    budget: str = "fixed"
+    min_fraction: float = 0.02
+    max_fraction: float = 0.6
+    mad_k: float = 2.0
+    budget_quantile: float = 0.84
+    budget_window: int = 3
+    budget_tau: float = 0.0
+    budget_schedule: dict[int, int] | None = None
 
     def __post_init__(self) -> None:
         if self.scorer not in SCORERS:
             raise ValueError(f"unknown scorer {self.scorer!r}; known: {list(SCORERS)}")
+        if self.budget not in BUDGET_RULES:
+            raise ValueError(f"unknown budget rule {self.budget!r}; known: {list(BUDGET_RULES)}")
 
 
 @dataclass
@@ -230,6 +248,50 @@ def _row_normalise(x: np.ndarray) -> np.ndarray:
     return np.where(sums > EPS, x / np.maximum(sums, EPS), uniform)
 
 
+def score_profile(scores: np.ndarray) -> dict[str, float]:
+    """Shape of a score vector: share of exact zeros, and the median and 90th
+    percentile of the positive scores (NaN when there are none)."""
+    if not len(scores):
+        return {}
+    positive = scores[scores > 0]
+    has = len(positive) > 0
+    return {
+        "score_zero_frac": float((scores == 0).mean()),
+        "score_pos_median": float(np.median(positive)) if has else float("nan"),
+        "score_pos_q90": float(np.quantile(positive, 0.9)) if has else float("nan"),
+    }
+
+
+def coordinate_agreement(old: np.ndarray, new: np.ndarray) -> dict[str, float]:
+    """Do re-estimated landmark rows stay in the coordinates of the previous step?
+
+    `old` and `new` hold the same landmark nodes' factor rows before and after
+    re-estimation. `coord_cosine` is their mean row cosine as stored; `coord_cosine_matched`
+    is the same after the best one-to-one matching of factor columns. A large gap means
+    the latent axes were permuted, so frozen rows (kept in the old axes) and re-estimated
+    rows (in the new axes) are no longer comparable.
+    """
+    if len(old) < 2:
+        return {}
+
+    def unit(x: np.ndarray, axis: int) -> np.ndarray:
+        return x / (np.linalg.norm(x, axis=axis, keepdims=True) + EPS)
+
+    def row_cosine(a: np.ndarray, b: np.ndarray) -> float:
+        return float((unit(a, 1) * unit(b, 1)).sum(axis=1).mean())
+
+    # Mean row cosine is linear in a column permutation, so matching on this gain
+    # finds the permutation that maximises it (identity is one candidate).
+    gain = unit(old, 1).T @ unit(new, 1)
+    rows, cols = linear_sum_assignment(-gain)
+    matched = np.empty_like(new)
+    matched[:, rows] = new[:, cols]
+    return {
+        "coord_cosine": row_cosine(old, new),
+        "coord_cosine_matched": row_cosine(old, matched),
+    }
+
+
 # ---- method ------------------------------------------------------------------------
 
 
@@ -242,7 +304,7 @@ class DyGMFCore:
 
     def __init__(self, config: DyGMFConfig, seed: int, k_schedule: dict[int, int] | None = None):
         self.cfg = config
-        self.rng = np.random.default_rng(seed)
+        self.seed = seed
         self.k_schedule = k_schedule
         self.r: int | None = None
         self.prev: _Frame | None = None
@@ -252,9 +314,27 @@ class DyGMFCore:
         self.psi: dict[int, np.ndarray] = {}
         self.labels: dict[int, int] = {}
         self.history: np.ndarray | None = None
+        self.budget_rule = BudgetRule(
+            config.budget,
+            config.mu,
+            config.min_fraction,
+            config.max_fraction,
+            config.mad_k,
+            config.budget_quantile,
+            config.budget_window,
+            config.budget_tau,
+            config.budget_schedule,
+        )
+        self.last_budget: dict[str, Any] = {}
+        self.diagnostics: dict[str, float] = {}
+        self.last_scores = np.empty(0)  # selectable nodes' scores at the last step
 
-    def _seed(self) -> int:
-        return int(self.rng.integers(2**31 - 1))
+    def _rng(self, t: int, phase: str) -> np.random.Generator:
+        """The random stream for one phase of snapshot t."""
+        return np.random.default_rng([self.seed, t, RNG_PHASES.index(phase)])
+
+    def _seed(self, t: int, phase: str) -> int:
+        return int(self._rng(t, phase).integers(2**31 - 1))
 
     def _frame(self, snapshot: GraphSnapshot, prev: _Frame | None) -> _Frame:
         """Matrices, k_t, centres and landmarks for a snapshot (cached for lookahead)."""
@@ -266,7 +346,9 @@ class DyGMFCore:
         if self.k_schedule is not None:
             frame.k = min(self.k_schedule[snapshot.t], n)
         else:
-            frame.k = elbow_k(frame.pmi, self.cfg.k_min, self.cfg.k_max, self._seed())
+            frame.k = elbow_k(
+                frame.pmi, self.cfg.k_min, self.cfg.k_max, self._seed(frame.t, "elbow")
+            )
         if prev is None:
             m_prev = np.zeros_like(frame.pmi)
             lam = np.zeros(n)
@@ -275,7 +357,7 @@ class DyGMFCore:
             present = np.isin(nodes, prev.nodes)
             lam = np.where(present, self.cfg.lam, 0.0)
         frame.centres, dist = temporal_centres(
-            frame.pmi, m_prev, lam, frame.k, self._seed(), self.cfg.kmeans_iter
+            frame.pmi, m_prev, lam, frame.k, self._seed(frame.t, "centres"), self.cfg.kmeans_iter
         )
         n_landmarks = max(frame.k, round(self.cfg.landmark_fraction * n))
         frame.landmarks = nearest_landmarks(dist, min(n_landmarks, n))
@@ -292,6 +374,7 @@ class DyGMFCore:
         timings["landmarks"] = time.perf_counter() - start
 
         tick = time.perf_counter()
+        self.last_budget, self.diagnostics = {}, {}
         if self.prev is None:
             dynamic, selected = np.ones(n, dtype=bool), np.zeros(n, dtype=bool)
         else:
@@ -300,10 +383,12 @@ class DyGMFCore:
 
         tick = time.perf_counter()
         emb, phi_rows, psi_cols, updated = self._factorise(frame, dynamic)
+        if self.prev is not None:
+            self.diagnostics["n_landmark_only"] = int((updated & ~dynamic).sum())
         timings["cluster"] = time.perf_counter() - tick
 
         tick = time.perf_counter()
-        km = kmeans(min(frame.k, n), 10, self._seed())
+        km = kmeans(min(frame.k, n), 10, self._seed(frame.t, "readout"))
         labels = {ids[i]: int(c) for i, c in enumerate(km.fit_predict(emb))}
         timings["readout"] = time.perf_counter() - tick
         # History is updated only after the output for t exists.
@@ -321,20 +406,31 @@ class DyGMFCore:
             updated_nodes=frozenset(ids[i] for i in np.flatnonzero(updated)),
             timings=timings,
             selected=frozenset(ids[i] for i in np.flatnonzero(selected)),
+            diagnostics=dict(self.diagnostics),
+            **self.last_budget,
         )
 
     def _dynamic_mask(
         self, frame: _Frame, nxt: GraphSnapshot | None
     ) -> tuple[np.ndarray, np.ndarray]:
         """Dynamic nodes: every node without a stored embedding (mandatory) plus the
-        top ceil(mu*n) others by the configured score (returned as `selected`)."""
+        top-scoring others, as many as the budget rule requests (`selected`)."""
         scores = self._scores(frame, nxt)
         nodes = frame.nodes
         mandatory = np.array([int(x) not in self.emb for x in nodes])
+        self.last_scores = scores[~mandatory]
+        budget = self.budget_rule.budget(self.last_scores, len(nodes), frame.t)
         selected = np.zeros(len(nodes), dtype=bool)
-        budget = int(np.ceil(self.cfg.mu * len(nodes)))
         order = np.lexsort((nodes, -scores))
-        selected[[i for i in order if not mandatory[i]][:budget]] = True
+        selected[[i for i in order if not mandatory[i]][: budget.requested]] = True
+        self.last_budget = {
+            "raw_candidates": budget.raw_candidates,
+            "requested_budget": budget.requested,
+            "actual_budget": int(selected.sum()),
+            "cap_exception": bool(mandatory.sum() > self.cfg.max_fraction * len(nodes)),
+        }
+        self.diagnostics |= {"n_mandatory": int(mandatory.sum()), "n_selected": int(selected.sum())}
+        self.diagnostics |= score_profile(self.last_scores)
         return mandatory | selected, selected
 
     def _scores(self, frame: _Frame, nxt: GraphSnapshot | None) -> np.ndarray:
@@ -352,7 +448,7 @@ class DyGMFCore:
                 centres.append(reindex(self.ahead.centres, self.ahead.nodes, nodes, rows=False))
             return eq14_scores(w_rows, centres, current=1)
         if name == "random":
-            return self.rng.random(len(nodes))
+            return self._rng(frame.t, "score").random(len(nodes))
         one = sc.one_step(w_t, w_prev)
         ewma = sc.ewma_score(w_t, reindex(self.history, prev.nodes, nodes))
         if name == "one_step":
@@ -376,12 +472,15 @@ class DyGMFCore:
 
         # Landmark rows: fixed when the node is static and was a landmark before.
         fixed = np.array([not dynamic[i] and ids[i] in self.phi for i in lm], dtype=bool)
-        phi = _row_normalise(self.rng.random((n_u, r)))
-        psi = self.rng.random((r, n_u))
+        rng = self._rng(frame.t, "landmark_init")
+        phi = _row_normalise(rng.random((n_u, r)))
+        psi = rng.random((r, n_u))
         for row, i in enumerate(lm):
             if fixed[row]:
                 phi[row], psi[:, row] = self.phi[ids[i]], self.psi[ids[i]]
         free = ~fixed
+        old = [row for row, i in enumerate(lm) if free[row] and ids[i] in self.phi]
+        old_phi = np.array([self.phi[ids[lm[row]]] for row in old])
         a = m[np.ix_(lm, lm)]
         for _ in range(cfg.n_iter):
             if not free.any():
@@ -392,6 +491,9 @@ class DyGMFCore:
             psi[:, free] = new_psi[:, free]
 
         # Non-landmark rows: dynamic rows are optimised via P, static rows keep C.
+        if self.prev is not None:
+            self.diagnostics["anchor_fraction"] = float(fixed.mean()) if n_u else float("nan")
+            self.diagnostics |= coordinate_agreement(old_phi, phi[old])
         emb = np.zeros((len(ids), r))
         emb[lm] = phi
         dyn = non[dynamic[non]]
@@ -399,7 +501,9 @@ class DyGMFCore:
         for i in static:
             emb[i] = self.emb[ids[i]]
         if len(non):
-            self._separated(m, lm, non, dyn, emb, phi, psi, frame.k)
+            self._separated(
+                m, lm, non, dyn, emb, phi, psi, frame.k, self._rng(frame.t, "separated")
+            )
 
         updated = dynamic.copy()
         updated[lm[free]] = True
@@ -407,15 +511,15 @@ class DyGMFCore:
         psi_cols = {ids[i]: psi[:, row] for row, i in enumerate(lm)}
         return emb, phi_rows, psi_cols, updated
 
-    def _separated(self, m, lm, non, dyn, emb, phi, psi, k) -> None:
+    def _separated(self, m, lm, non, dyn, emb, phi, psi, k, rng: np.random.Generator) -> None:
         """Eq. 10 (first-line form) and Eq. 13 by multiplicative updates; fills emb[dyn]."""
         cfg = self.cfg
         n_u = len(lm)
         m_ln, m_nn = m[np.ix_(lm, non)], m[np.ix_(non, non)]
         m_dn, m_dl = m[np.ix_(dyn, non)], m[np.ix_(dyn, lm)]
-        q = self.rng.random((n_u, len(non)))
-        p = _row_normalise(m_dl + 1e-3 * self.rng.random((len(dyn), n_u)))
-        subsets = np.array_split(self.rng.permutation(len(dyn)), max(1, min(cfg.s, len(dyn))))
+        q = rng.random((n_u, len(non)))
+        p = _row_normalise(m_dl + 1e-3 * rng.random((len(dyn), n_u)))
+        subsets = np.array_split(rng.permutation(len(dyn)), max(1, min(cfg.s, len(dyn))))
         phipsi = phi @ psi
         x = np.zeros((len(dyn), phi.shape[1]))
 
@@ -440,7 +544,7 @@ class DyGMFCore:
 
     def get_state(self) -> dict[str, Any]:
         return {
-            "rng": self.rng.bit_generator.state,
+            "seed": self.seed,
             "r": self.r,
             "prev": self.prev,
             "ahead": self.ahead,
@@ -449,13 +553,16 @@ class DyGMFCore:
             "psi": dict(self.psi),
             "labels": dict(self.labels),
             "history": self.history,
+            "budget_history": list(self.budget_rule.history),
         }
 
     def set_state(self, state: dict[str, Any]) -> None:
-        self.rng.bit_generator.state = state["rng"]
+        self.seed = state["seed"]
         self.r, self.prev, self.ahead = state["r"], state["prev"], state["ahead"]
         self.emb, self.phi, self.psi = dict(state["emb"]), dict(state["phi"]), dict(state["psi"])
         self.labels, self.history = dict(state["labels"]), state["history"]
+        self.budget_rule.history.clear()
+        self.budget_rule.history.extend(state["budget_history"])
 
 
 class CausalDyGMF:

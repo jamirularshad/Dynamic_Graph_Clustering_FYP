@@ -1,0 +1,36 @@
+# E4 regime, abrupt: merge t4, split t6, birth t8, death t10 with quiet steps between, light edge noise.
+# Same planted graphs as E2/E3 (10 x 40 nodes, p_in 0.25, p_out 0.0068) over 12
+# snapshots. Scorer frozen at community profile (Week 3). The budget rule is set from
+# the command line by scripts/run_e4_e5.sh; k_mode oracle isolates the budget effect.
+name: e4_abrupt
+method: dygmf_causal
+graph_seed: 1
+algo_seed: 1
+tracker_threshold: 0.3
+event_tolerance: 1
+event_min_overlap: 0.5
+method_params:
+  k_mode: oracle
+  r: 20
+  mu: 0.16
+  n_iter: 100
+  scorer: profile
+  budget: fixed
+  min_fraction: 0.02
+  max_fraction: 0.6
+  mad_k: 2.0
+  budget_quantile: 0.84
+  budget_window: 3
+data:
+  n_communities: 10
+  community_size: 40
+  n_snapshots: 12
+  p_in: 0.25
+  p_out: 0.0068
+  move_fraction: 0.0
+  edge_persistence: 0.9
+  events:
+    - {t: 4, kind: merge}
+    - {t: 6, kind: split}
+    - {t: 8, kind: birth}
+    - {t: 10, kind: death}

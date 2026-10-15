@@ -1,0 +1,36 @@
+# E4b mixed-demand sequences: the E2/E3 planted graphs (10 x 40 nodes, p_in 0.25,
+# p_out 0.0068) over 50 snapshots with a fixed node population and community count, so
+# oracle k is constant and carries no event information. Quiet steps (no membership
+# change, 90% edge persistence) alternate with bursts that start with probability 0.1
+# and last 1-6 steps, moving 6% of nodes per step. Burst timing comes from the graph
+# seed, independent of the method. Budget rule set by scripts/run_e4b.sh.
+name: e4b_mixed
+method: dygmf_causal
+graph_seed: 101
+algo_seed: 101
+tracker_threshold: 0.3
+event_tolerance: 1
+event_min_overlap: 0.5
+method_params:
+  k_mode: oracle
+  r: 20
+  mu: 0.16
+  n_iter: 100
+  scorer: profile
+  budget: fixed
+  min_fraction: 0.02
+  max_fraction: 0.6
+  mad_k: 2.0
+  budget_quantile: 0.84
+  budget_window: 3
+data:
+  n_communities: 10
+  community_size: 40
+  n_snapshots: 50
+  p_in: 0.25
+  p_out: 0.0068
+  move_fraction: 0.0
+  edge_persistence: 0.9
+  burst_start_prob: 0.1
+  burst_length_max: 6
+  burst_fraction: 0.06

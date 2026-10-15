@@ -1,0 +1,2 @@
+policy,reference,metric,n,mean_diff,ci_low,ci_high,sd_diff,work_ratio
+pastabs_q0.84_a0.05,mu0.10,nmi,20,-0.0017,-0.0029,-0.0004,0.0027,0.9969

@@ -1,0 +1,18 @@
+{
+  "limit_updates": 3827.8,
+  "chosen": {
+    "past": {
+      "policy": "past_q0.95",
+      "qualified": true
+    },
+    "abs": {
+      "policy": "abs_a0.01",
+      "qualified": true
+    },
+    "pastabs": {
+      "policy": "pastabs_q0.84_a0.05",
+      "qualified": true
+    }
+  },
+  "best": "pastabs_q0.84_a0.05"
+}
