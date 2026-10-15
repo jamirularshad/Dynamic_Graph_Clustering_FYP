@@ -492,3 +492,21 @@ Purpose: confirm the winning policy (absolute) without oracle k, and test its ti
 - **Design:** a full factorial on identical sequences, paired by seed. Policies are fixed 5%, fixed 6% and absolute (τ = 0.1087, identical under both k modes). The k modes are oracle and elbow. The seeds are 101–110, 201–220 and 301–320, 300 runs in all. Every seed set has been inspected before, so this is diagnosis only; oracle k is diagnostic only.
 - **Recorded per step:** k_t (new column `k`), selected nodes, recomputed rows, NMI and ARI.
 - **Reading:** each factor's effect is a paired contrast with the other held fixed, computed within each seed set and pooled. Sequence variation is judged by whether the same contrast differs between seed sets, not by comparing different seeds directly.
+
+### Oracle/causal k diagnostic: results (`reports/diag_kmode_*.csv`; 300 runs, commit `da07653`, 18 min on 8 of 10 cores)
+Paired Δ NMI [95% CI], pooled over all 50 sequences (per-seed-set values in `diag_kmode_contrasts.csv`):
+
+| Contrast | oracle k | elbow k | Recomputed-row ratio |
+|---|---|---|---|
+| fixed 6% vs fixed 5% | +0.024 [+0.021, +0.026] | +0.024 [+0.021, +0.026] | 1.06 |
+| absolute vs fixed 5% | +0.023 [+0.021, +0.026] | +0.023 [+0.020, +0.025] | 1.00 |
+| absolute vs fixed 6% | −0.001 [−0.002, +0.001] | −0.001 [−0.002, −0.000] | 0.94 |
+| elbow vs oracle k (absolute) | — | −0.001 [−0.002, −0.000] | 1.00 |
+
+1. **Budget, not k mode or sequences.** The gain over fixed 5% reproduces in every seed set and both k modes (+0.020 to +0.027), and so does the tie with fixed 6% (−0.003 to +0.001). The earlier weakening came from the confirmation protocol choosing 6% instead of 5% as the comparator.
+2. **Elbow k costs little here:** it is wrong (9 or 11) on 3% of snapshots, and costs at most 0.002 NMI. Spearman ρ between per-sequence k error and the oracle-to-elbow NMI loss is 0.17–0.35.
+3. **Sequence variation is small:** each contrast's per-seed-set means agree within their intervals.
+4. **Mechanism: the generator's change demand is binary.** Every burst step moves exactly 24 nodes (`burst_fraction` 0.06 × 400), and quiet steps move none. Fixed 5% selects 20 nodes per step, so it can never catch every mover (recall on burst steps 0.83). Fixed 6% selects exactly 24 (recall 0.995). The absolute rule selects 46 at burst steps and 8 at quiet ones (recall 0.999).
+   - A fixed budget equal to the peak demand therefore matches the adaptive rule's quality. Adaptivity only saves quiet-period selections (8 vs 24 per step).
+   - That saving is diluted to about 6% of recomputed rows, because landmark-only work (36–48 rows per step) does not depend on the budget.
+5. **Implication for the next protocol:** with constant-size bursts, a single fixed μ can be tuned to the peak demand. Whether adaptivity helps when demand varies in size and over time is the open question. That setting is chosen *after* seeing these results, so it must be pre-registered and tested on fresh seeds.

@@ -1,0 +1,73 @@
+policy,reference,metric,n,mean_diff,ci_low,ci_high,sd_diff,work_ratio,factor,held,seed_set
+mu0.06,mu0.05,nmi,10,0.0241,0.0192,0.0289,0.0068,1.0599,budget 6% vs 5%,oracle,val
+mu0.06,mu0.05,nmi_burst,10,0.0394,0.0363,0.0426,0.0044,1.0599,budget 6% vs 5%,oracle,val
+absolute,mu0.05,nmi,10,0.021,0.0159,0.0261,0.0071,1.0012,absolute vs 5%,oracle,val
+absolute,mu0.05,nmi_burst,10,0.0378,0.0331,0.0426,0.0067,1.0012,absolute vs 5%,oracle,val
+absolute,mu0.06,nmi,10,-0.003,-0.0064,0.0003,0.0047,0.9446,absolute vs 6%,oracle,val
+absolute,mu0.06,nmi_burst,10,-0.0016,-0.0053,0.0021,0.0051,0.9446,absolute vs 6%,oracle,val
+mu0.06,mu0.05,nmi,10,0.0238,0.0187,0.0289,0.0071,1.0597,budget 6% vs 5%,elbow,val
+mu0.06,mu0.05,nmi_burst,10,0.0395,0.0364,0.0425,0.0043,1.0597,budget 6% vs 5%,elbow,val
+absolute,mu0.05,nmi,10,0.0209,0.0155,0.0263,0.0076,1.0009,absolute vs 5%,elbow,val
+absolute,mu0.05,nmi_burst,10,0.0388,0.0347,0.043,0.0058,1.0009,absolute vs 5%,elbow,val
+absolute,mu0.06,nmi,10,-0.0029,-0.0065,0.0008,0.0051,0.9446,absolute vs 6%,elbow,val
+absolute,mu0.06,nmi_burst,10,-0.0006,-0.0045,0.0032,0.0054,0.9446,absolute vs 6%,elbow,val
+elbow,oracle,nmi,10,-0.0004,-0.0016,0.0007,0.0016,1.0028,elbow vs oracle k,mu0.05,val
+elbow,oracle,nmi_burst,10,-0.0011,-0.0023,0.0001,0.0017,1.0028,elbow vs oracle k,mu0.05,val
+elbow,oracle,nmi,10,-0.0007,-0.0024,0.001,0.0024,1.0026,elbow vs oracle k,mu0.06,val
+elbow,oracle,nmi_burst,10,-0.001,-0.0027,0.0007,0.0024,1.0026,elbow vs oracle k,mu0.06,val
+elbow,oracle,nmi,10,-0.0005,-0.0024,0.0014,0.0027,1.0026,elbow vs oracle k,absolute,val
+elbow,oracle,nmi_burst,10,-0.0001,-0.0024,0.0022,0.0032,1.0026,elbow vs oracle k,absolute,val
+mu0.06,mu0.05,nmi,20,0.026,0.0213,0.0306,0.0099,1.0603,budget 6% vs 5%,oracle,test4b
+mu0.06,mu0.05,nmi_burst,20,0.043,0.0389,0.0472,0.0089,1.0603,budget 6% vs 5%,oracle,test4b
+absolute,mu0.05,nmi,20,0.0266,0.022,0.0312,0.0098,1.0099,absolute vs 5%,oracle,test4b
+absolute,mu0.05,nmi_burst,20,0.0445,0.0408,0.0481,0.0078,1.0099,absolute vs 5%,oracle,test4b
+absolute,mu0.06,nmi,20,0.0006,-0.0007,0.002,0.0028,0.9524,absolute vs 6%,oracle,test4b
+absolute,mu0.06,nmi_burst,20,0.0014,-0.0002,0.0031,0.0036,0.9524,absolute vs 6%,oracle,test4b
+mu0.06,mu0.05,nmi,20,0.0256,0.021,0.0302,0.0098,1.06,budget 6% vs 5%,elbow,test4b
+mu0.06,mu0.05,nmi_burst,20,0.0423,0.0384,0.0462,0.0084,1.06,budget 6% vs 5%,elbow,test4b
+absolute,mu0.05,nmi,20,0.0257,0.0212,0.0301,0.0095,1.0093,absolute vs 5%,elbow,test4b
+absolute,mu0.05,nmi_burst,20,0.0434,0.0399,0.0469,0.0074,1.0093,absolute vs 5%,elbow,test4b
+absolute,mu0.06,nmi,20,0.0001,-0.001,0.0012,0.0023,0.9521,absolute vs 6%,elbow,test4b
+absolute,mu0.06,nmi_burst,20,0.0011,-0.0005,0.0028,0.0035,0.9521,absolute vs 6%,elbow,test4b
+elbow,oracle,nmi,20,-0.0002,-0.0011,0.0008,0.002,1.0053,elbow vs oracle k,mu0.05,test4b
+elbow,oracle,nmi_burst,20,-0.0002,-0.0013,0.0009,0.0023,1.0053,elbow vs oracle k,mu0.05,test4b
+elbow,oracle,nmi,20,-0.0006,-0.0019,0.0008,0.0029,1.005,elbow vs oracle k,mu0.06,test4b
+elbow,oracle,nmi_burst,20,-0.0009,-0.0025,0.0007,0.0034,1.005,elbow vs oracle k,mu0.06,test4b
+elbow,oracle,nmi,20,-0.0011,-0.0026,0.0004,0.0032,1.0047,elbow vs oracle k,absolute,test4b
+elbow,oracle,nmi_burst,20,-0.0013,-0.0031,0.0006,0.004,1.0047,elbow vs oracle k,absolute,test4b
+mu0.06,mu0.05,nmi,20,0.0216,0.0175,0.0256,0.0086,1.0603,budget 6% vs 5%,oracle,confirm
+mu0.06,mu0.05,nmi_burst,20,0.0395,0.0357,0.0434,0.0082,1.0603,budget 6% vs 5%,oracle,confirm
+absolute,mu0.05,nmi,20,0.021,0.0169,0.0251,0.0088,0.994,absolute vs 5%,oracle,confirm
+absolute,mu0.05,nmi_burst,20,0.0413,0.0361,0.0465,0.0111,0.994,absolute vs 5%,oracle,confirm
+absolute,mu0.06,nmi,20,-0.0006,-0.0027,0.0015,0.0045,0.9375,absolute vs 6%,oracle,confirm
+absolute,mu0.06,nmi_burst,20,0.0018,-0.0014,0.0051,0.0069,0.9375,absolute vs 6%,oracle,confirm
+mu0.06,mu0.05,nmi,20,0.022,0.0182,0.0257,0.008,1.0601,budget 6% vs 5%,elbow,confirm
+mu0.06,mu0.05,nmi_burst,20,0.0398,0.0363,0.0434,0.0077,1.0601,budget 6% vs 5%,elbow,confirm
+absolute,mu0.05,nmi,20,0.0204,0.0163,0.0245,0.0088,0.9941,absolute vs 5%,elbow,confirm
+absolute,mu0.05,nmi_burst,20,0.0407,0.0366,0.0449,0.0089,0.9941,absolute vs 5%,elbow,confirm
+absolute,mu0.06,nmi,20,-0.0016,-0.0037,0.0005,0.0044,0.9377,absolute vs 6%,elbow,confirm
+absolute,mu0.06,nmi_burst,20,0.0009,-0.0019,0.0037,0.006,0.9377,absolute vs 6%,elbow,confirm
+elbow,oracle,nmi,20,-0.0013,-0.0026,-0.0001,0.0026,1.0033,elbow vs oracle k,mu0.05,confirm
+elbow,oracle,nmi_burst,20,-0.0012,-0.0029,0.0004,0.0035,1.0033,elbow vs oracle k,mu0.05,confirm
+elbow,oracle,nmi,20,-0.0009,-0.0026,0.0007,0.0035,1.0031,elbow vs oracle k,mu0.06,confirm
+elbow,oracle,nmi_burst,20,-0.0009,-0.003,0.0012,0.0045,1.0031,elbow vs oracle k,mu0.06,confirm
+elbow,oracle,nmi,20,-0.0019,-0.0037,-0.0001,0.0038,1.0034,elbow vs oracle k,absolute,confirm
+elbow,oracle,nmi_burst,20,-0.0018,-0.0044,0.0007,0.0054,1.0034,elbow vs oracle k,absolute,confirm
+mu0.06,mu0.05,nmi,50,0.0238,0.0213,0.0264,0.0089,1.0603,budget 6% vs 5%,oracle,all
+mu0.06,mu0.05,nmi_burst,50,0.0409,0.0386,0.0432,0.008,1.0603,budget 6% vs 5%,oracle,all
+absolute,mu0.05,nmi,50,0.0232,0.0206,0.0258,0.0092,1.0018,absolute vs 5%,oracle,all
+absolute,mu0.05,nmi_burst,50,0.0419,0.0392,0.0445,0.0093,1.0018,absolute vs 5%,oracle,all
+absolute,mu0.06,nmi,50,-0.0006,-0.0018,0.0006,0.0041,0.9449,absolute vs 6%,oracle,all
+absolute,mu0.06,nmi_burst,50,0.001,-0.0006,0.0025,0.0055,0.9449,absolute vs 6%,oracle,all
+mu0.06,mu0.05,nmi,50,0.0238,0.0213,0.0262,0.0086,1.06,budget 6% vs 5%,elbow,all
+mu0.06,mu0.05,nmi_burst,50,0.0408,0.0386,0.0429,0.0074,1.06,budget 6% vs 5%,elbow,all
+absolute,mu0.05,nmi,50,0.0226,0.02,0.0252,0.0091,1.0015,absolute vs 5%,elbow,all
+absolute,mu0.05,nmi_burst,50,0.0414,0.0392,0.0437,0.0078,1.0015,absolute vs 5%,elbow,all
+absolute,mu0.06,nmi,50,-0.0012,-0.0023,-0.0,0.004,0.9448,absolute vs 6%,elbow,all
+absolute,mu0.06,nmi_burst,50,0.0007,-0.0007,0.0021,0.005,0.9448,absolute vs 6%,elbow,all
+elbow,oracle,nmi,50,-0.0007,-0.0013,-0.0001,0.0022,1.004,elbow vs oracle k,mu0.05,all
+elbow,oracle,nmi_burst,50,-0.0008,-0.0016,-0.0,0.0027,1.004,elbow vs oracle k,mu0.05,all
+elbow,oracle,nmi,50,-0.0007,-0.0016,0.0001,0.003,1.0038,elbow vs oracle k,mu0.06,all
+elbow,oracle,nmi_burst,50,-0.0009,-0.002,0.0001,0.0037,1.0038,elbow vs oracle k,mu0.06,all
+elbow,oracle,nmi,50,-0.0013,-0.0023,-0.0003,0.0034,1.0037,elbow vs oracle k,absolute,all
+elbow,oracle,nmi_burst,50,-0.0013,-0.0025,0.0,0.0044,1.0037,elbow vs oracle k,absolute,all

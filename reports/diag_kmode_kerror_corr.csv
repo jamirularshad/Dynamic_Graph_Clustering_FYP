@@ -1,0 +1,10 @@
+policy,,k_abs_err,nmi_loss,n_bursts
+absolute,k_abs_err,1.0,0.345,-0.062
+absolute,nmi_loss,0.345,1.0,0.037
+absolute,n_bursts,-0.062,0.037,1.0
+mu0.05,k_abs_err,1.0,0.307,-0.062
+mu0.05,nmi_loss,0.307,1.0,0.034
+mu0.05,n_bursts,-0.062,0.034,1.0
+mu0.06,k_abs_err,1.0,0.167,-0.062
+mu0.06,nmi_loss,0.167,1.0,0.1
+mu0.06,n_bursts,-0.062,0.1,1.0
