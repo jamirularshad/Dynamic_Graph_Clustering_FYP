@@ -5,8 +5,10 @@ reproduction: the paper gives no optimiser update rules, so ours are used throug
 Order matters: each step checks the one before it.
 
 1. **Set up** (once, on a login node):
-   `module load python/3.12 && python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[dev,gpu]"`
-   (the system Python is 3.9; on the CCDS TC1 cluster 3.12 comes from the module)
+   `module load python/3.12 cuda/12.x && python3.12 -m venv .venv && source .venv/bin/activate`
+   then `pip install -e . && pip install --no-deps cupy-cuda12x fastrlock`.
+   Minimal on purpose: no dev tools, and no pip copies of the CUDA libraries; CuPy
+   uses the cluster's CUDA module (NVRTC, cuBLAS, cuSOLVER). The system Python is 3.9.
    then copy the DyG-MF repo into `external/DyG-MF` (it holds the generator binary).
 2. **Generate the data** (CPU is enough): `scripts/cluster/gen_birthdeath_paper.sh`
    writes five 30K-node Birth-Death sequences to `data/birthdeath_paper/seed1..5`.

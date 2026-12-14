@@ -18,6 +18,7 @@
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 module load python/3.12  # the venv was built on this module (system python is 3.9)
+module load "${CUDA_MODULE:-cuda}"  # CuPy uses the cluster's CUDA libraries
 source .venv/bin/activate
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
