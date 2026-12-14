@@ -144,10 +144,13 @@ def _quality(snap: GraphSnapshot, pred: Partition, true: Partition | None) -> di
         "conductance": pm.mean_conductance(graph, pred),
     }
     if true is not None:
+        # Score only nodes with a reference label (all nodes, except in full Birth-Death
+        # graphs loaded with include_unassigned).
+        labelled = {n: c for n, c in pred.items() if n in true}
         row |= {
             "nmi": pm.nmi(true, pred),
             "ari": pm.ari(true, pred),
-            "nf1": pm.nf1(pm.communities(pred), pm.communities(true)),
+            "nf1": pm.nf1(pm.communities(labelled), pm.communities(true)),
         }
     return row
 

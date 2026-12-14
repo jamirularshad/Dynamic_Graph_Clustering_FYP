@@ -21,6 +21,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6", "pyright>=1.1.380", "pre-commit>=3.7"]
+# CUDA 12 GPUs; use cupy-cuda11x on a CUDA 11 cluster.
+gpu = ["cupy-cuda12x>=13"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

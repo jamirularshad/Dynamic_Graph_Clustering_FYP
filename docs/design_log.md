@@ -510,3 +510,106 @@ Paired Δ NMI [95% CI], pooled over all 50 sequences (per-seed-set values in `di
    - A fixed budget equal to the peak demand therefore matches the adaptive rule's quality. Adaptivity only saves quiet-period selections (8 vs 24 per step).
    - That saving is diluted to about 6% of recomputed rows, because landmark-only work (36–48 rows per step) does not depend on the budget.
 5. **Implication for the next protocol:** with constant-size bursts, a single fixed μ can be tuned to the peak demand. Whether adaptivity helps when demand varies in size and over time is the open question. That setting is chosen *after* seeing these results, so it must be pre-registered and tested on fresh seeds.
+
+## 2026-12-14: Paper-faithful mode and GPU backend (reproduction for the supervisor)
+
+**Why.** The supervisor asked whether the reimplementation reproduces the paper on its own datasets. The authors did not reply to our request for their data and settings, and we stopped waiting (user decision). We therefore (a) generate Birth-Death data to the paper's Appendix C with the authors' own generator binary, and (b) add a switch for each of our documented deviations, so the paper's printed choices can be run and each deviation's effect measured.
+
+**Switches** (`DyGMFConfig`; each default is our documented choice, so every earlier result is unchanged):
+
+| Switch | Ours (default) | Paper as printed | Source |
+|---|---|---|---|
+| `pmi_window` | 2 (D1 revised) | 1: printed formula, positive part | §3 |
+| `centre_update` | `corrected` minimiser (P2/D4) | `printed` Eq. 7 | §4.1 |
+| `readout` | `kmeans` with k_t (D2 revised) | `argmax` of C rows | Eq. 2, Alg. 1 line 20 |
+| `r` | k_max | 1000 | §5 |
+| `p_init` | `pmi` rows + noise (D6) | `random` | Fig. 8A |
+| `eq10_form` | `factors` (first line) | `m00` (second line, printed as equal) | Eq. 10 |
+| `s`, `k_max` | config | 50; elbow range not reported (we use 2–80) | §5, §5.5 |
+
+**Not switched** (no runnable literal version, or the paper contradicts itself): raw PMI is −∞ off edges (positive part kept); Eq. 11's Q^i is dimensionally inconsistent (we use Q^j); the paper says Eq. 15 is solved by "gradient descent" and Alg. 1 loops over subsets, while we use joint multiplicative updates; §4.3 says static embeddings are fixed, but Alg. 1 line 18 recomputes C = P_y Φ_t (we follow §4.3); Alg. 1 line 3 partitions all of V_t, but §4.1 partitions only non-landmarks (s affects only the regulariser in our form); the released code's ground-truth paths are excluded.
+
+**Data.** `scripts/cluster/gen_birthdeath_paper.sh`: N = 30,000, k = 100, maxk = 200, mut = muw = 0.2, 10 steps, community sizes 500–750 (about 49 communities, within 40–60), with 2 births and 2 deaths per step. "5% of communities" is 2.5 at about 50 communities. The authors' repository instance uses 1 birth and 1 death per step out of 499 communities (0.2%), and its topology mixing is about 0 for 99.9% of nodes, so it does not follow Appendix C either.
+
+**Backend.** `methods/backend.py`: `backend: cupy` runs the same code on a GPU with float32 and a native k-means. The CPU default is unchanged, which was checked two ways:
+- Outputs are identical to commit `c316d85` on 5 configurations (lookahead and causal, s > 1, T = 1, adaptive budget).
+- A saved post-freeze diagnostic run (`e4b_x_diag_elbow_absolute`, graph seed 313) reproduces in all 31 non-timing columns.
+
+The GPU path has **not yet been run**, since there is no CUDA here. `scripts/cluster/gpu_smoke.py` must pass before the study.
+
+**Study** (`scripts/cluster/repro_deviations.py`, 45 runs): faithful, five single reverts, ours, the Eq. 10 second-line form, and ours with oracle k (diagnostic), on 5 generated datasets. The comparison point is Table 2, Birth-30K: NMI 99.9, NF1 90.2. §5 names Birth-Death-30K as the tuning set, and Table 2 reports Birth-30K. Whether the same generated instances were reused for evaluation is not stated (corrected after review; see below). A CPU dry run on the repository subsample checked only the wiring; its numbers are not results.
+
+## 2026-12-14 (later): External review of the paper-printed mode, and fixes
+
+An external reviewer (another LLM, given the briefing `~/Downloads/paper_faithful_review_briefing.md`) found two implementation problems and several remaining differences. **Verdict adopted:** this is *a paper-based reimplementation with documented interpretations*, not an exact reproduction, so the variant formerly called "faithful" is now "printed". Each finding was checked against the code before fixing.
+
+**Fixed:**
+1. **Inconsistent `eq10_form: m00`.** The Q update still used C Ψ = P Φ Ψ for dynamic rows. Dynamic rows now use P M00 in m00 mode. Static rows have no P, so they keep C Ψ. A test checks the code against updates written directly from Eq. 10's second line.
+2. **Static nodes promoted to landmark were reinitialised** (`_factorise`). A static node newly selected as a landmark had no stored Φ/Ψ, so it was re-estimated and its embedding changed, contradicting §4.3.
+   - New switch `promoted_landmarks`: `keep` fixes its Φ row to its stored embedding and estimates only its Ψ column. `reinit` is the earlier behaviour and stays the default, so the frozen evidence reproduces.
+   - A test checks that every static node keeps its exact embedding under `keep`, and fails under `reinit`.
+   - **This is the "landmark-only work" of the 2026-10-15 evidence report.** On one Part 4b sequence (absolute rule, seed 301), `keep` cut recomputed rows from 52.7 to 15.2 per step and landmark-only rows from 37.4 to 0, with NMI 0.9712 → 0.9773. That is one sequence only, but the October conclusion that budget-independent landmark work dilutes adaptive savings must be revisited before Part 3.
+3. **Regulariser scope.** New switch `bcr_scope`. `nonlandmarks` splits all non-landmarks into the s subsets (§4.1). Frozen static rows then shape each subset's Laplacian, and only dynamic rows receive the penalty. `dynamic` (default) is our earlier choice.
+4. **Stale distances** in `temporal_centres` when `max_iter` is reached: distances are now recomputed after the last centre update. This only matters when the loop doesn't converge. (Round 3: this changed the default path, so it is now the switch `centre_distances`, default `stale`.)
+5. **Printed Eq. 7 now uses a global λ** after the first snapshot. An absent node's m_{t−1} row is zero. Ours keeps λ = 0 for absent nodes.
+6. **Labels no longer choose the node set.** New `include_unassigned` for full Birth-Death graphs: the method sees every node in the edge files, and unlabelled nodes are only left out of scoring. NF1 now scores only labelled nodes (no change when every node is labelled).
+7. **Study design** (`scripts/cluster/repro_deviations.py`):
+   - Both directions: printed with one of our choices, and ours with one printed choice.
+   - r tested on its own; the regulariser scope added as a sixth choice.
+   - Both bases use `promoted_landmarks: keep`.
+   - 5 datasets × 2 algorithm seeds, so data and algorithm randomness are separate.
+   - 16 variants, 160 runs in all.
+8. **Data checks.** `scripts/cluster/check_birthdeath.py` reports realised communities, degrees, mixing, coverage and the birth/death rate. On the authors' repository instance, realised mixing is **0.000** (no edges between communities), mean degree is 39 and the event rate is 0.2%. 2 births/deaths of about 50 communities is about 4%, and 3 about 6%; neither is exactly 5%.
+9. **SLURM:** `logs/` must exist before `sbatch`.
+
+**Documented, not changed:**
+- **The optimiser is ours.** It uses multiplicative updates, joint over subsets, a fixed iteration count, and F refreshed every 5 iterations with degrees frozen between refreshes (a surrogate, not exact optimisation of Eq. 16). The paper gives no update rules, step sizes or convergence test.
+- Positive-part PMI is an interpretation.
+- Random P in printed mode is an interpretation of Fig. 8A.
+- Eq. 11 with Q^j is a dimensional correction.
+- The paper's seed protocol is unknown.
+
+**Regression checks after the fixes** (defaults):
+- Before/after dump on 5 configurations: identical, apart from the new `n_promoted_static` column, which is 0.
+- Saved post-freeze run `e4b_x_diag_elbow_absolute`: identical in all 31 non-timing columns.
+- E1 Birth-Death config: identical between `c316d85` and the changed code, and the dataset hash is equal.
+- All 132 tests pass.
+
+## 2026-12-14 (round 3): Second external review, and fixes
+
+The reviewer checked the round-2 code (`~/Downloads/paper_printed_review_briefing_round2.md`) and confirmed F1, F2, F3, F5, F6 and F8 independently, with numerical checks. Their verdict: suitable for the controlled study once the points below are fixed. Each was checked against the code first.
+
+**Fixed:**
+1. **Attachments out of date.** The standalone `dygmf.py` and `repro_deviations.py` sent with round 2 were the round-1 copies (the Downloads folder still held them). From now on, every briefing lists the SHA-1 of each file it covers.
+2. **The stale-distance fix (round 2, item 4) silently changed the default.** It now sits behind a switch, `centre_distances`: `stale` (default) is the earlier behaviour, so the claim that every frozen configuration reproduces holds again; `fresh` is the fix, and both study bases use it.
+3. **`centre_update` changed two behaviours.** The missing-history policy is now its own switch, `absent_lambda`: `zero` (ours, default) gives nodes absent at t−1 λ = 0, and `global` (the literal print) uses one λ after the first snapshot. It is a seventh studied choice: 18 variants, 180 runs.
+4. **Dataset checker.** It now reads the data through the loader with `include_unassigned`, so its statistics cover the node set the method processes, including isolated labelled nodes (now counted). It now also flags node count (±2% of 30,000), snapshot count (10), coverage below 95%, and the birth and death rates **separately** (each 3–7%), so excess births can't hide too few deaths. It exits non-zero on any flag.
+5. **Ψ work is counted.** New diagnostic `n_psi_estimated`: every non-fixed landmark's Ψ column, including promoted static landmarks under `keep`.
+6. **The M00 variant is renamed** `printed_eq10_m00_hybrid`. Static rows keep CΨ because we store only C for them, not P; that follows from our stored-state design and is not a property of the paper.
+
+**Wording for the thesis (adopted):**
+- The optimiser is "a heuristic alternating optimisation scheme using frozen-degree penalties", not a "surrogate"; no descent guarantee is claimed.
+- It "targets the global non-landmark reconstruction loss"; minimisation and convergence are not established.
+- Data: "all edge-file nodes are retained; community memberships additionally supply isolated labelled nodes".
+- r is capped at the **first** snapshot's landmark count, then kept fixed.
+- NMI and ARI were already restricted to labelled nodes (`metrics/partition.py`, `_aligned` iterates over the reference partition); NF1 was fixed in round 2.
+
+**The 52.7 → 15.2 finding, qualified.** The reduction is real for **C rows re-estimated**: the fix keeps rows that previously changed by mistake. It does not show an equal saving in computation: Ψ columns are still estimated, and the landmark loop computes the full `new_phi` and `new_psi` products before keeping the selected rows. The October landmark-overhead conclusion must be re-evaluated with runtime and `n_psi_estimated`, not with row counts alone.
+
+**Regression checks** (defaults): before/after dump on 5 configurations identical apart from the new diagnostics `n_promoted_static` and `n_psi_estimated`; saved run `e4b_x_diag_elbow_absolute` identical in all 31 non-timing columns; 140 tests pass; ruff clean.
+
+## 2026-12-14 (round 4): Third review: go for a GPU pilot, two validation fixes
+
+The reviewer checked the round-3 sources (all 13 SHA-1s matched), confirmed R1–R3 and R5–R9 independently, and found no further method-level blocker. Verdict: **go for a GPU pilot; hold the 180-run submission** until the two points below are fixed. Both are now fixed.
+
+1. **The dataset checker averaged over snapshots.** Sequence means (which also skip NaN) let through one snapshot with missing mixing, mean degrees of 50 and 150 that average to 100, and birth rates of 0% and 8% among 4%s. Every tolerance is now applied **per snapshot** (birth and death rates **per transition**, the first snapshot excluded because it has none), missing mixing fails, and each flag names the time steps. A parametrised test reproduces the reviewer's three cases. The tolerances are our screening choices, not the paper's.
+2. **The GPU pilot ran only 2 snapshots**, so no interior snapshot held t−1, t and t+1 together, and the full Eq. 14 lookahead memory pattern was never exercised. `gpu_smoke.py` Part 2 now runs at least 3 snapshots (`--snapshots`, default 3) for **both** PRINTED and OURS (OURS's PMI window 2 adds a dense n × n product). It reports per-snapshot time labelled first/interior/last, and a full-run estimate of first + (n − 2) × mean interior + last, plus observed overhead (replacing "about 5×"). Memory is reported as estimates (CuPy pool size and device memory in use after the run), not a measured peak.
+
+**Also added:** diagnostic `centre_loop_capped` (1 when Eq. 6's loop stopped at `kmeans_iter` without converging), as the reviewer suggested, to show how often `centre_distances` matters. `temporal_centres` takes an optional `info` dict for this; its return value is unchanged.
+
+**Wording correction (§4 Q2 of the round-3 briefing):** under `absent_lambda: global`, a new node's zero m_{t−1} row adds m_t to the centre's numerator and 1 + λ to its denominator for a fixed assignment. The effect on a multi-node centre is collective, so it must not be described as the whole centre shrinking by 1/(1 + λ).
+
+**Reviewer's answers recorded:** the checker tolerances are acceptable as declared screening tolerances; `corrected + global` is a meaningful single-choice variant; `centre_distances: fresh` belongs in both bases; nothing else blocks the study once the pilot passes. Matching the published numbers remains an empirical question, and poor printed results would not by themselves invalidate the published method.
+
+**Regression checks** (defaults), against a checkout of `c316d85`: 6 configurations, now including one that hits Eq. 6's cap at every step (`kmeans_iter: 1`), are identical apart from the new diagnostics `n_promoted_static`, `n_psi_estimated` and `centre_loop_capped`. This shows directly that the `stale` default reproduces the old behaviour at the cap. Saved run `e4b_x_diag_elbow_absolute` is identical in all 31 non-timing columns. 144 tests pass; ruff and pyright are clean on `src` and `scripts/cluster`.
+

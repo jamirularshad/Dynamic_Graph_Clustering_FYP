@@ -25,6 +25,7 @@ class BirthDeathConfig:
     path: str
     n_communities: int
     prefix: str = "birthdeath"
+    include_unassigned: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ def build_data(config: RunConfig) -> tuple[list[GraphSnapshot], EvalAnnotations]
         config.data.n_communities,
         seed=config.graph_seed,
         prefix=config.data.prefix,
+        include_unassigned=config.data.include_unassigned,
     )
 
 

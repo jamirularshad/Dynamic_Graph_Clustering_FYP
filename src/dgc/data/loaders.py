@@ -22,7 +22,11 @@ def read_timeline(path: Path) -> dict[str, dict[int, int]]:
 
 
 def load_birthdeath(
-    directory: Path, n_communities: int, seed: int, prefix: str = "birthdeath"
+    directory: Path,
+    n_communities: int,
+    seed: int,
+    prefix: str = "birthdeath",
+    include_unassigned: bool = False,
 ) -> tuple[list[GraphSnapshot], EvalAnnotations]:
     """Induced subsample of a Green Birth-Death sequence over random tracked communities.
 
@@ -33,6 +37,12 @@ def load_birthdeath(
     contiguous integers. Snapshot t in the files (1-based) becomes t - 1.
     Planted events: continuation between consecutive alive snapshots, birth at the
     first snapshot after the first one, death after the last alive snapshot.
+
+    `include_unassigned` (full graph only): the node set at t is every node of the
+    snapshot's edge file plus every community member. All edge-file nodes are kept;
+    community memberships additionally supply labelled nodes with no edges (isolated).
+    Nodes without a community get no reference label and are left out of NMI/ARI/NF1
+    only. Their IDs follow all community members in the remap.
     """
     timeline = read_timeline(directory / f"{prefix}.timeline")
     times = sorted({t for spans in timeline.values() for t in spans})
@@ -51,8 +61,20 @@ def load_birthdeath(
             if t in timeline[name]
         }
 
+    edge_frames = {
+        t: pd.read_csv(
+            directory / f"{prefix}.t{t:02d}.edges", sep=r"\s+", header=None, dtype=np.int64
+        )
+        for t in times
+    }
     all_raw = sorted({n for per_t in raw_members.values() for m in per_t.values() for n in m})
     remap = {raw: i for i, raw in enumerate(all_raw)}
+    if include_unassigned:
+        in_edges = {
+            int(x) for f in edge_frames.values() for x in pd.unique(f[[0, 1]].values.ravel())
+        }
+        for raw in sorted(in_edges - remap.keys()):
+            remap[raw] = len(remap)
     community_id = {name: i for i, name in enumerate(chosen)}
     members = {
         t: {name: frozenset(remap[n] for n in m) for name, m in per_t.items()}
@@ -63,10 +85,10 @@ def load_birthdeath(
     for t in times:
         alive = members[t]
         raw_nodes = {n for m in raw_members[t].values() for n in m}
+        frame = edge_frames[t]
+        if include_unassigned:
+            raw_nodes |= {int(x) for x in pd.unique(frame[[0, 1]].values.ravel())}
         nodes = frozenset(remap[n] for n in raw_nodes)
-        frame = pd.read_csv(
-            directory / f"{prefix}.t{t:02d}.edges", sep=r"\s+", header=None, dtype=np.int64
-        )
         keep = sorted(raw_nodes)
         mask = frame[0].isin(keep) & frame[1].isin(keep)
         pairs = ((remap[u], remap[v]) for u, v in frame.loc[mask, [0, 1]].itertuples(index=False))
