@@ -17,6 +17,7 @@
 ##SBATCH --account=FILL_IN
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
+module load python/3.12  # the venv was built on this module (system python is 3.9)
 source .venv/bin/activate
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
