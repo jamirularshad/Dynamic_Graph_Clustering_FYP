@@ -87,6 +87,14 @@ VARIANTS: dict[str, dict] = {
     # Diagnostic only (ground-truth k): separates elbow error from everything else.
     "ours_oracle_k": OURS | {"k_mode": "oracle"},
 }
+STUDY = tuple(VARIANTS)  # the 18 study variants; diagnostics are appended after them
+# Diagnostics for the NMI fall over time (design log, 2026-12-15). Appended last, so
+# every study task keeps its index. mu = 1 updates every node at every snapshot: if the
+# fall disappears, it comes from carrying static rows over between snapshots.
+VARIANTS |= {
+    "ours_mu1": OURS | {"mu": 1.0},
+    "printed_mu1": PRINTED | {"mu": 1.0},
+}
 
 
 def tasks() -> list[tuple[int, int, str]]:
@@ -99,7 +107,7 @@ def stage_b() -> list[int]:
     1-3 (48 runs) still leaves a complete, balanced design. Indices are into tasks(),
     which is unchanged, so stage A's task numbers stay valid."""
     index = {task: i for i, task in enumerate(tasks())}
-    variants = [v for v in VARIANTS if v not in ("printed", "ours")]
+    variants = [v for v in STUDY if v not in ("printed", "ours")]
     return [index[(d, ALGO_SEEDS[0], v)] for d in DATA_SEEDS for v in variants]
 
 

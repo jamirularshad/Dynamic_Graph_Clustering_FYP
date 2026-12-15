@@ -703,3 +703,8 @@ The reviewer checked the round-3 sources (all 13 SHA-1s matched), confirmed R1�
 - Stage B, reduced: the 16 other variants on 5 datasets with algorithm seed 101 only (80 runs, about 9 days; `stage_b_tasks.txt`). Ordered dataset by dataset, so stopping after datasets 1–3 (48 runs, about 5 days) still leaves a balanced design.
 - Each variant is compared with its base on the same dataset and seed (5 pairs, or 3 if cut short). Algorithm-seed spread is estimated from the bases only, which have both seeds.
 - Stage B starts only after stage A has been inspected (the NMI drop above).
+
+### NMI fall: first checks
+- Stage A task 0 (printed, dataset 1, seed 101) over all 10 snapshots: 0.687 0.599 0.539 0.489 0.446 0.416 0.391 0.371 0.354 0.344. The fall continues at every step.
+- Small CPU check (bundled Birth-Death, 10 communities, about 2.5K nodes, no unassigned nodes): printed 0.572 → 0.524, ours 1.000 → 0.989 over 10 snapshots. Only a slow drift, so the collapse needs the full 30K graph (48 communities, mixing 0.2).
+- Diagnostic on the GPU: `ours_mu1` and `printed_mu1` (tasks 180 and 190, dataset 1, seed 101) update every node at every snapshot. If the fall disappears, it comes from carrying static rows over between snapshots; if it stays, from the per-snapshot factorisation itself. They run straight after `ours` (task 10), via `stage_a_order.txt`.
