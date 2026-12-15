@@ -641,3 +641,50 @@ The reviewer checked the round-3 sources (all 13 SHA-1s matched), confirmed R1�
 
 **Regression checks** (defaults): identical to `c316d85` on 6 configurations, including one that hits Eq. 6's cap at every step; saved run `e4b_x_diag_elbow_absolute` identical in all 31 non-timing columns; 153 tests pass; ruff and pyright clean.
 
+## 2026-12-15: Landmark-fix recheck of the October budget conclusion (protocol fixed before running)
+
+**Question.** The October diagnosis (2026-10-15, item 4) concluded that the absolute rule's saving over fixed 6% is "diluted to about 6% of recomputed rows, because landmark-only work (36–48 rows per step) does not depend on the budget". That landmark-only work was mostly the promoted-landmark bug (2026-12-14). With the bug fixed: (1) does quality change; (2) how large is the adaptive rule's saving in recomputed rows; (3) does any saving show up in **runtime**, which October never measured?
+
+**Design.** The October diagnostic, unchanged except for one factor: `promoted_landmarks` ∈ {`reinit` (October), `keep` (fix)}.
+- Policies fixed 5%, fixed 6% and absolute (τ = 0.1087, as in October).
+- Elbow k only (causal).
+- Seeds 101–110, 201–220 and 301–320, paired by seed: 2 × 3 × 50 = 300 runs.
+- Everything else as in `configs/e4b_mixed.yaml`; `centre_distances` stays `stale`, so only the landmark fix changes.
+- Runs are interleaved, so both arms of a seed run under the same machine load. One thread per run.
+
+**Sanity check (must pass before any reading).** The `reinit` arm must reproduce the October elbow-k runs (`reports/diag_kmode_runs.csv`) exactly in NMI, recomputed rows, selections and landmark-only rows.
+
+**Recorded per run** (steps t ≥ 1):
+- mean NMI;
+- recomputed rows, selected rows, landmark-only rows, Ψ columns estimated (`n_psi_estimated`);
+- seconds in the factorisation phase (`time_cluster`) and in all phases.
+
+**Readings** (paired over the 50 sequences, 95% t-intervals; this is diagnosis, since every seed set has been inspected before):
+1. **Fix effect, per policy:** `keep` vs `reinit` in NMI, recomputed rows and factorisation time.
+2. **Adaptive saving under the fix:** absolute vs fixed 6% and vs fixed 5% in NMI, recomputed-row ratio, factorisation-time ratio and total-time ratio, set beside the same contrasts under `reinit`.
+3. **Interpretation rule, fixed now.**
+   - The October dilution claim is **overturned** if, under `keep`, absolute vs fixed 6% has a recomputed-row ratio at or below 0.85 **and** the NMI interval excludes losses larger than 0.005 (lower bound above −0.005).
+   - Whether that saving reaches runtime is reported **separately**, from the factorisation-time ratio. Timing is not used for the overturn decision, because it is noisier and depends on the machine.
+   - If the row ratio stays above 0.85, the dilution claim stands (with the bug fixed).
+
+### Landmark-fix recheck: results (`reports/recheck_landmarks_*.csv`; 300 runs, 8 parallel jobs, one thread each)
+
+**Sanity check passed:** the `reinit` arm reproduces all 150 October elbow-k runs exactly (NMI, recomputed rows, selections, landmark-only rows).
+
+| Contrast (paired, 50 sequences) | Δ NMI [95% CI] | Recomputed-row ratio | Factorisation-time ratio |
+|---|---|---|---|
+| keep vs reinit, fixed 5% | −0.040 [−0.045, −0.035] | 0.33 | 0.999 |
+| keep vs reinit, fixed 6% | +0.005 [+0.002, +0.007] | 0.37 | 0.998 |
+| keep vs reinit, absolute | +0.007 [+0.005, +0.009] | 0.33 | 0.996 |
+| reinit: absolute vs fixed 6% (October) | −0.001 [−0.002, −0.000] | 0.94 | 0.98 |
+| **keep: absolute vs fixed 6%** | +0.001 [−0.001, +0.003] | **0.84** | 0.98 |
+| keep: absolute vs fixed 5% | +0.069 [+0.062, +0.076] | 1.01 | 0.98 |
+
+1. **Pre-declared rule: the October dilution claim is overturned**, narrowly. Under `keep`, absolute vs fixed 6% has a row ratio of 0.843 (threshold 0.85), and the NMI interval's lower bound is −0.0009 (threshold −0.005). The fix removes all landmark-only work (about 1,970 rows per sequence, two-thirds of the recomputed rows), so the adaptive rule's quiet-period saving now shows: 16% fewer rows at equal quality.
+2. **The bug was masking an under-sized budget.** With the fix, fixed 5% loses 0.040 NMI. The spurious landmark re-estimation had been refreshing some of the movers that 5% (20 nodes) cannot cover (24 movers per burst). Fixed 6% and absolute gain slightly (+0.005, +0.007). The gap between the adaptive rule and an under-sized fixed budget therefore triples: from +0.023 to +0.069.
+3. **Runtime does not follow the row counts.** Removing two-thirds of the recomputed rows changes factorisation time by 0.2–0.4%, and absolute vs fixed 6% saves about 2% of factorisation time against 16% of rows. At this size (400 nodes), factorisation time is almost entirely fixed cost: the landmark products, and the Q update over all non-landmarks, do not depend on how many rows are selected. **Selective updating saves rows, not time, in the current implementation.** Timing caveat: these runs shared the machine 8 ways; the paired, interleaved design makes the ratios usable, but Stage 1 profiling must confirm them on a quiet machine and at larger sizes.
+
+**Consequences.**
+- From Part 3 onwards, `promoted_landmarks: keep` should be the default for new studies. The frozen October evidence stays reproducible with `reinit`.
+- E5 (cost-aware selection) cannot show runtime gains while the per-step cost is fixed. Stage 1 of the E5 draft (`docs/e5_protocol_draft.md`) now has early evidence that gate G1 fails in its current form. A reframing (cost classes, a cost structure where selection changes the work, or allocation over time) has to be decided before E5's protocol is fixed.
+
