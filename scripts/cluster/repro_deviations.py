@@ -93,6 +93,16 @@ def tasks() -> list[tuple[int, int, str]]:
     return [(d, a, v) for v in VARIANTS for d in DATA_SEEDS for a in ALGO_SEEDS]
 
 
+def stage_b() -> list[int]:
+    """Reduced stage B (design log, 2026-12-15): the 16 non-base variants, algorithm seed
+    101 only, all five datasets. Ordered dataset by dataset, so stopping after datasets
+    1-3 (48 runs) still leaves a complete, balanced design. Indices are into tasks(),
+    which is unchanged, so stage A's task numbers stay valid."""
+    index = {task: i for i, task in enumerate(tasks())}
+    variants = [v for v in VARIANTS if v not in ("printed", "ours")]
+    return [index[(d, ALGO_SEEDS[0], v)] for d in DATA_SEEDS for v in variants]
+
+
 def config_for(data_seed: int, algo_seed: int, variant: str) -> dict:
     return {
         "name": f"repro_bd30k/{variant}",
@@ -123,9 +133,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--task", type=int)
+    parser.add_argument("--stage-b", action="store_true", help="print stage B task ids")
     parser.add_argument("--out", type=Path, default=ROOT / "results")
     args = parser.parse_args()
     all_tasks = tasks()
+    if args.stage_b:
+        print("\n".join(map(str, stage_b())))
+        return
     if args.list or args.task is None:
         for v in VARIANTS:
             print(f"{v:36s} {describe(v)}")

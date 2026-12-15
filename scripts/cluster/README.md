@@ -30,7 +30,8 @@ Order matters: each step checks the one before it.
    "normal" QOS (2 submitted jobs, 1 GPU, 6 h per user) use the self-chaining runner,
    which runs one task per job, one job at a time:
    `mkdir -p logs && sbatch scripts/cluster/repro_chain.sbatch 0 19` (the two bases),
-   then `sbatch scripts/cluster/repro_chain.sbatch 20 179`. `repro_array.sbatch` is for
+   then the reduced stage B (80 runs, design log 2026-12-15):
+   `sbatch scripts/cluster/repro_chain.sbatch scripts/cluster/stage_b_tasks.txt`. `repro_array.sbatch` is for
    a QOS that allows many submitted jobs.
 
 What each variant changes: `python scripts/cluster/repro_deviations.py --list`.

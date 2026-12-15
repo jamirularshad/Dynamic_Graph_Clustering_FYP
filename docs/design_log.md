@@ -688,3 +688,18 @@ The reviewer checked the round-3 sources (all 13 SHA-1s matched), confirmed R1�
 - From Part 3 onwards, `promoted_landmarks: keep` should be the default for new studies. The frozen October evidence stays reproducible with `reinit`.
 - E5 (cost-aware selection) cannot show runtime gains while the per-step cost is fixed. Stage 1 of the E5 draft (`docs/e5_protocol_draft.md`) now has early evidence that gate G1 fails in its current form. A reframing (cost classes, a cost structure where selection changes the work, or allocation over time) has to be decided before E5's protocol is fixed.
 
+
+## 2026-12-15: GPU pilot, cluster limits, and a reduced study
+
+**Pilot (job 76279, Birth-Death seed 1, first 3 snapshots at 30K).**
+- Part 1 passed: GPU and CPU agree exactly (max |ΔNMI| = 0.0000), and GPU native k-means inertia is within 0.3% of sklearn's.
+- Estimated full run (10 snapshots): 158 min printed, 139 min ours. Memory (CuPy pool, an estimate): 21.1 GiB printed, 29.2 GiB ours (pmi_window 2 adds an n×n matrix) of 32 GiB.
+- **NMI falls over time in both bases**: printed 0.689, 0.603, 0.550; ours 0.993, 0.834, 0.720. Elbow k stays at 43–50 (truth 48–49), so k is not the cause. The paper reports 99.9 mean NMI. To be checked from stage A's full 10-snapshot curves, and on smaller graphs from the same generator, before stage B.
+
+**Cluster limits.** The account is on QOS "normal": 2 submitted jobs, 1 GPU, 6 h per job per user. A SLURM array does not fit (each task counts as a job), so `repro_chain.sbatch` runs one task per job and queues its own successor. With one GPU, the full 180-run design is about 470 GPU-hours (about 20 days).
+
+**Decision: run a reduced study.**
+- Stage A, unchanged: both bases, 5 datasets × 2 algorithm seeds (20 runs, about 2–2.5 days).
+- Stage B, reduced: the 16 other variants on 5 datasets with algorithm seed 101 only (80 runs, about 9 days; `stage_b_tasks.txt`). Ordered dataset by dataset, so stopping after datasets 1–3 (48 runs, about 5 days) still leaves a balanced design.
+- Each variant is compared with its base on the same dataset and seed (5 pairs, or 3 if cut short). Algorithm-seed spread is estimated from the bases only, which have both seeds.
+- Stage B starts only after stage A has been inspected (the NMI drop above).
