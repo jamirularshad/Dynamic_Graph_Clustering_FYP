@@ -26,8 +26,11 @@ Order matters: each step checks the one before it.
    estimates, not a measured peak, so choose a GPU with a margin. Set `--time` in
    `repro_array.sbatch` from the larger estimate, with a margin. **Submit the full array
    only after the pilot passes and the data checks are clean (or departures recorded).**
-5. **Run the study**: fill in the partition/account lines, then
-   `mkdir -p logs && sbatch scripts/cluster/repro_array.sbatch`
-   (180 runs: 18 variants x 5 datasets x 2 algorithm seeds).
+5. **Run the study** (180 runs: 18 variants x 5 datasets x 2 algorithm seeds). On the
+   "normal" QOS (2 submitted jobs, 1 GPU, 6 h per user) use the self-chaining runner,
+   which runs one task per job, one job at a time:
+   `mkdir -p logs && sbatch scripts/cluster/repro_chain.sbatch 0 19` (the two bases),
+   then `sbatch scripts/cluster/repro_chain.sbatch 20 179`. `repro_array.sbatch` is for
+   a QOS that allows many submitted jobs.
 
 What each variant changes: `python scripts/cluster/repro_deviations.py --list`.
