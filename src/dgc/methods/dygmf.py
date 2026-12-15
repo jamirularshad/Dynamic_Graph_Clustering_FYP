@@ -29,6 +29,7 @@ between F refreshes): the paper gives no update rules, and no descent guarantee 
 claimed.
 """
 
+import dataclasses
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -110,6 +111,10 @@ class DyGMFConfig:
     backend: str = "numpy"
     dtype: str = "float64"
     kmeans_impl: str = "sklearn"
+    # Lean memory: row-block arithmetic and no full-size temporaries, so 30K-node
+    # snapshots fit a 32 GB GPU. None = on for the cupy backend, off otherwise. Off
+    # reproduces every earlier result bit for bit; on agrees up to rounding.
+    lean_memory: bool | None = None
 
     def __post_init__(self) -> None:
         if self.scorer not in SCORERS:
@@ -140,34 +145,68 @@ class DyGMFConfig:
 class _Frame:
     """One snapshot in matrix form, indexed by its sorted node list.
 
-    `nodes` and `landmarks` are host arrays; `adj`, `pmi` and `centres` live on the
-    backend's device.
+    `nodes`, `landmarks` and the edge endpoints `u`, `v` (positions in `nodes`) are
+    host arrays; `pmi` and `centres` live on the backend's device. The dense adjacency
+    is not stored (at 30K nodes each dense matrix is 3.4 GB): `adj` and
+    `aligned_adj` build it when needed, with the same 0/1 values as before.
     """
 
     t: int
     nodes: np.ndarray
-    adj: Any
+    u: np.ndarray
+    v: np.ndarray
     pmi: Any
+    backend: str = "numpy"  # a name, not the module, so states can be pickled
+    dtype: Any = np.float64
     k: int = 0
     landmarks: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=int))
     centres: Any = field(default_factory=lambda: np.empty((0, 0)))
     centre_capped: bool = False  # Eq. 6's loop stopped at kmeans_iter without converging
 
+    @property
+    def adj(self) -> Any:
+        return dense_adjacency(self.u, self.v, len(self.nodes), bk.get_xp(self.backend), self.dtype)
+
+    def aligned_adj(self, target: np.ndarray) -> Any:
+        """The adjacency re-indexed onto `target` nodes (absent nodes get zero rows and
+        columns): equal to `reindex(self.adj, self.nodes, target)`."""
+        pos = np.searchsorted(target, self.nodes)
+        inside = pos < len(target)
+        present = np.zeros(len(self.nodes), dtype=bool)
+        present[inside] = target[pos[inside]] == self.nodes[inside]
+        where = np.where(present, pos, -1)
+        uu, vv = where[self.u], where[self.v]
+        keep = (uu >= 0) & (vv >= 0)
+        xp = bk.get_xp(self.backend)
+        return dense_adjacency(uu[keep], vv[keep], len(target), xp, self.dtype)
+
 
 # ---- pure helpers ---------------------------------------------------------------
+
+
+def edge_positions(snapshot: GraphSnapshot, nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Endpoints of every edge as positions in the sorted `nodes` array (host)."""
+    if not snapshot.edges:
+        return np.empty(0, dtype=int), np.empty(0, dtype=int)
+    pairs = np.array(list(snapshot.edges), dtype=int)
+    return np.searchsorted(nodes, pairs[:, 0]), np.searchsorted(nodes, pairs[:, 1])
+
+
+def dense_adjacency(u: np.ndarray, v: np.ndarray, n: int, xp=np, dtype=np.float64) -> Any:
+    """Dense symmetric 0/1 matrix (on `xp`) with ones at (u, v) and (v, u)."""
+    adj = xp.zeros((n, n), dtype=dtype)
+    if len(u):
+        u_d, v_d = xp.asarray(u), xp.asarray(v)
+        adj[u_d, v_d] = 1.0
+        adj[v_d, u_d] = 1.0
+    return adj
 
 
 def adjacency(snapshot: GraphSnapshot, xp=np, dtype=np.float64) -> tuple[np.ndarray, Any]:
     """Sorted node array (host) and dense 0/1 adjacency matrix (on `xp`) of a snapshot."""
     nodes = np.array(sorted(snapshot.nodes), dtype=int)
-    adj = xp.zeros((len(nodes), len(nodes)), dtype=dtype)
-    if snapshot.edges:
-        pairs = np.array(list(snapshot.edges), dtype=int)
-        u, v = np.searchsorted(nodes, pairs[:, 0]), np.searchsorted(nodes, pairs[:, 1])
-        u, v = xp.asarray(u), xp.asarray(v)
-        adj[u, v] = 1.0
-        adj[v, u] = 1.0
-    return nodes, adj
+    u, v = edge_positions(snapshot, nodes)
+    return nodes, dense_adjacency(u, v, len(nodes), xp, dtype)
 
 
 def ppmi(adj: np.ndarray, window: int = 2) -> np.ndarray:
@@ -182,16 +221,20 @@ def ppmi(adj: np.ndarray, window: int = 2) -> np.ndarray:
     inv_deg = xp.where(deg > 0, 1 / xp.maximum(deg, EPS), 0.0)
     walk = inv_deg[:, None] * adj
     # The first power is walk itself (identity @ walk is exact), so it is not multiplied.
-    power, total = walk, walk.copy()
+    # Everything below works in place on `total`: the values equal the earlier
+    # out-of-place form, with two fewer n x n temporaries.
+    total = walk if window == 1 else walk.copy()
+    power = walk
     for _ in range(window - 1):
         power = power @ walk
         total += power
-    scaled = vol / window * total * inv_deg[None, :]
-    del power, total, walk
-    out = xp.zeros_like(adj)
-    positive = scaled > 1
-    out[positive] = xp.log(scaled[positive])
-    return out
+    del power, walk
+    total *= vol / window
+    total *= inv_deg[None, :]
+    # log of entries above 1, zero elsewhere (log(1) = 0 exactly).
+    xp.maximum(total, 1, out=total)
+    xp.log(total, out=total)
+    return total
 
 
 def reindex(matrix: np.ndarray, old: np.ndarray, new: np.ndarray, rows: bool = True) -> np.ndarray:
@@ -206,20 +249,25 @@ def reindex(matrix: np.ndarray, old: np.ndarray, new: np.ndarray, rows: bool = T
     kn, ko = xp.asarray(keep_new, dtype=int), xp.asarray(keep_old, dtype=int)
     if rows:
         out = xp.zeros((len(new), len(new)), dtype=matrix.dtype)
-        out[xp.ix_(kn, kn)] = matrix[xp.ix_(ko, ko)]
+        # Row blocks: an exact copy without a gathered temporary of the full size.
+        for start in range(0, len(kn), bk.BLOCK):
+            sl = slice(start, start + bk.BLOCK)
+            out[xp.ix_(kn[sl], kn)] = matrix[xp.ix_(ko[sl], ko)]
     else:
         out = xp.zeros((matrix.shape[0], len(new)), dtype=matrix.dtype)
         out[:, kn] = matrix[:, ko]
     return out
 
 
-def elbow_k(rows, k_min: int, k_max: int, seed: int, impl: str = "sklearn") -> int:
+def elbow_k(
+    rows, k_min: int, k_max: int, seed: int, impl: str = "sklearn", lean: bool = False
+) -> int:
     """Elbow of the k-means inertia curve: max distance below the normalised chord."""
     k_max = min(k_max, len(rows) - 1)
     if k_max <= k_min:
         return max(1, min(k_min, len(rows)))
     ks = np.arange(k_min, k_max + 1)
-    inertia = np.array([bk.fit_kmeans(rows, int(k), 3, seed, impl)[1] for k in ks])
+    inertia = np.array([bk.fit_kmeans(rows, int(k), 3, seed, impl, lean)[1] for k in ks])
     span = inertia[0] - inertia[-1]
     if span <= 0:
         return int(k_min)
@@ -239,6 +287,7 @@ def temporal_centres(
     impl: str = "sklearn",
     final_distances: str = "stale",
     info: dict | None = None,
+    lean: bool = False,
 ):
     """Eq. 6 by alternating assignment and a closed-form centre update.
 
@@ -258,12 +307,12 @@ def temporal_centres(
         centres, _ = kmeans_plusplus(to_host(m_t), n_clusters=k, random_state=seed)
         centres = xp.asarray(centres, dtype=m_t.dtype)
     else:
-        centres = bk.kmeanspp(m_t, k, seed)
+        centres = bk.kmeanspp(m_t, k, seed, lean)
     assign = None
     dist = xp.empty((len(m_t), k), dtype=m_t.dtype)
     converged = False
     for _ in range(max_iter):
-        dist = sqdist(m_t, centres) + lam_per_node[:, None] * sqdist(m_prev, centres)
+        dist = sqdist(m_t, centres, lean) + lam_per_node[:, None] * sqdist(m_prev, centres, lean)
         new_assign = dist.argmin(axis=1)
         if assign is not None and bool((assign == new_assign).all()):
             converged = True
@@ -282,7 +331,7 @@ def temporal_centres(
     if info is not None:
         info["capped"] = not converged
     if not converged and final_distances == "fresh":
-        dist = sqdist(m_t, centres) + lam_per_node[:, None] * sqdist(m_prev, centres)
+        dist = sqdist(m_t, centres, lean) + lam_per_node[:, None] * sqdist(m_prev, centres, lean)
     return centres, dist
 
 
@@ -317,12 +366,24 @@ def biclustering_penalty(c_block: np.ndarray, k: int) -> np.ndarray:
     return sqdist(f[:n], f[n:])
 
 
-def eq14_scores(w_rows: list[np.ndarray], centres: list[np.ndarray], current: int) -> np.ndarray:
+def eq14_scores(
+    w_rows: list[np.ndarray], centres: list[np.ndarray], current: int, lean: bool = False
+) -> np.ndarray:
     """Eq. 14: topology change plus shift relative to the nearest centres.
 
     `w_rows` and `centres` hold the available snapshots among t-1, t, t+1, all
     re-indexed to the nodes at t; `current` is the position of t in those lists.
+    Every term is per node (row), so lean mode computes it in row blocks and never
+    builds the n x n matrices of mean rows and nearest centres.
     """
+    if lean:
+        xp = xp_of(w_rows[current])
+        n = len(w_rows[current])
+        out = xp.empty(n, dtype=w_rows[current].dtype)
+        for start in range(0, n, bk.BLOCK):
+            sl = slice(start, start + bk.BLOCK)
+            out[sl] = eq14_scores([w[sl] for w in w_rows], centres, current)
+        return out
     w_t = w_rows[current]
     w_bar = sum(w_rows) / len(w_rows)
 
@@ -404,6 +465,7 @@ class DyGMFCore:
         self.k_schedule = k_schedule
         self.xp = bk.get_xp(config.backend)
         self.dtype = getattr(self.xp, config.dtype)
+        self.lean = config.backend == "cupy" if config.lean_memory is None else config.lean_memory
         self.r: int | None = None
         self.prev: _Frame | None = None
         self.ahead: _Frame | None = None
@@ -455,14 +517,21 @@ class DyGMFCore:
         if self.ahead is not None and self.ahead.t == snapshot.t:
             return self.ahead
         cfg = self.cfg
-        nodes, adj = adjacency(snapshot, self.xp, self.dtype)
-        frame = _Frame(t=snapshot.t, nodes=nodes, adj=adj, pmi=ppmi(adj, cfg.pmi_window))
+        nodes = np.array(sorted(snapshot.nodes), dtype=int)
+        u, v = edge_positions(snapshot, nodes)
+        pmi = ppmi(dense_adjacency(u, v, len(nodes), self.xp, self.dtype), cfg.pmi_window)
+        frame = _Frame(snapshot.t, nodes, u, v, pmi, cfg.backend, self.dtype)
         n = len(nodes)
         if self.k_schedule is not None:
             frame.k = min(self.k_schedule[snapshot.t], n)
         else:
             frame.k = elbow_k(
-                frame.pmi, cfg.k_min, cfg.k_max, self._seed(frame.t, "elbow"), cfg.kmeans_impl
+                frame.pmi,
+                cfg.k_min,
+                cfg.k_max,
+                self._seed(frame.t, "elbow"),
+                cfg.kmeans_impl,
+                self.lean,
             )
         if prev is None:
             m_prev = self.xp.zeros_like(frame.pmi)
@@ -487,6 +556,7 @@ class DyGMFCore:
             cfg.kmeans_impl,
             cfg.centre_distances,
             info,
+            self.lean,
         )
         frame.centre_capped = bool(info["capped"])
         del m_prev
@@ -498,6 +568,10 @@ class DyGMFCore:
         timings: dict[str, float] = {}
         start = self._tick()
         frame = self._frame(cur, self.prev)
+        if self.prev is not None:
+            # The previous PMI only served as m_{t-1} for this frame: drop it. A copy is
+            # swapped in (not mutated), so a saved state sharing the frame stays intact.
+            self.prev = dataclasses.replace(self.prev, pmi=None)
         n = len(frame.nodes)
         ids = [int(x) for x in frame.nodes]
         if self.r is None:
@@ -526,7 +600,12 @@ class DyGMFCore:
             assigned = to_host(emb.argmax(axis=1))
         else:
             assigned, _ = bk.fit_kmeans(
-                emb, min(frame.k, n), 10, self._seed(frame.t, "readout"), self.cfg.kmeans_impl
+                emb,
+                min(frame.k, n),
+                10,
+                self._seed(frame.t, "readout"),
+                self.cfg.kmeans_impl,
+                self.lean,
             )
         labels = {ids[i]: int(c) for i, c in enumerate(assigned)}
         timings["readout"] = self._tick() - tick
@@ -577,17 +656,21 @@ class DyGMFCore:
     def _scores(self, frame: _Frame, nxt: GraphSnapshot | None) -> np.ndarray:
         prev = self.prev
         assert prev is not None
-        nodes, w_t = frame.nodes, frame.adj
-        w_prev = reindex(prev.adj, prev.nodes, nodes)
+        nodes = frame.nodes
         name = self.cfg.scorer
         if name == "eq14":
-            w_rows = [w_prev, w_t]
-            centres = [reindex(prev.centres, prev.nodes, nodes, rows=False), frame.centres]
+            # The t+1 frame is built first, before any adjacency is materialised, so
+            # its PMI work never overlaps the three aligned adjacency matrices.
             if nxt is not None:
                 self.ahead = self._frame(nxt, frame)
-                w_rows.append(reindex(self.ahead.adj, self.ahead.nodes, nodes))
+            w_rows = [prev.aligned_adj(nodes), frame.adj]
+            centres = [reindex(prev.centres, prev.nodes, nodes, rows=False), frame.centres]
+            if nxt is not None:
+                assert self.ahead is not None
+                w_rows.append(self.ahead.aligned_adj(nodes))
                 centres.append(reindex(self.ahead.centres, self.ahead.nodes, nodes, rows=False))
-            return eq14_scores(w_rows, centres, current=1)
+            return eq14_scores(w_rows, centres, current=1, lean=self.lean)
+        w_t, w_prev = frame.adj, prev.aligned_adj(nodes)
         if name == "random":
             return self._rng(frame.t, "score").random(len(nodes))
         assert self.history is not None

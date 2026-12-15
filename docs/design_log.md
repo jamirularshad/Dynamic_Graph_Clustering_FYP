@@ -613,3 +613,31 @@ The reviewer checked the round-3 sources (all 13 SHA-1s matched), confirmed R1�
 
 **Regression checks** (defaults), against a checkout of `c316d85`: 6 configurations, now including one that hits Eq. 6's cap at every step (`kmeans_iter: 1`), are identical apart from the new diagnostics `n_promoted_static`, `n_psi_estimated` and `centre_loop_capped`. This shows directly that the `stale` default reproduces the old behaviour at the cap. Saved run `e4b_x_diag_elbow_absolute` is identical in all 31 non-timing columns. 144 tests pass; ruff and pyright are clean on `src` and `scripts/cluster`.
 
+## 2026-12-15: First cluster run: data accepted, GPU memory and k-means fixed
+
+**Cluster.** CCDS TC1, partition `UGGPU-TC1`, Tesla V100-PCIE 32 GB. The system Python is 3.9, so the venv is built on the `python/3.12` module (the job script loads it). CuPy 14.2 (`cupy-cuda12x`) found the node's CUDA without NVIDIA pip wheels.
+
+**Data (5 sequences, `gen_birthdeath_paper.sh`, seeds 1–5): accepted, with one recorded departure.** Recorded before any experiment ran, as the reviewer required.
+- Met at every snapshot: mean degree 99.3–99.9 (target 100), maximum degree 200, realised mixing 0.2, 48–49 communities (40–60), coverage 100%, no isolated nodes, 10 snapshots. Birth and death rates are each 4.1–4.2% at every transition (target 5%; 2 events of ~48 communities).
+- **Departure: the node count shrinks**, from 30,000 at t = 0 to 24,580–25,368 at t = 9 (about 2% per step). The generator removes the members of dying communities and gives newborn communities nodes taken from existing ones, so the graph loses nodes every step. Appendix C gives 30K vertices without saying whether that holds per snapshot. We read it as the initial size, and describe the benchmark as "30,000 nodes at t = 0, shrinking to about 25,000". The checker's node-count flag (±2% of 30,000 at every snapshot) is therefore expected and accepted. No generator setting was tuned on clustering results.
+
+**GPU pilot, first attempt: two problems.**
+1. **Out of memory** at the first interior snapshot (30.6 GB allocated). At an interior snapshot the code held about 9 dense n × n matrices (3.35 GiB each at 30K in float32): the adjacency and PMI of t−1, t and t+1, an aligned copy of each adjacency, the PMI's working copies, and Eq. 14's n × n mean-row and nearest-centre matrices.
+2. **Smoke Part 1 "FAIL"**: per-snapshot NMI of the GPU path differed from the CPU default by up to 0.125 at one snapshot. The GPU matched its CPU twin (float32, native k-means) exactly, so the GPU port was right; the difference came from the native k-means. Locally, float32 had no effect at all, and every difference came from the native k-means against scikit-learn's.
+
+**Fixes.**
+- **Lean memory mode** (`lean_memory`, on automatically for `backend: cupy`, off otherwise):
+  - frames store edge lists, not dense adjacencies (`_Frame.adj` and `aligned_adj` rebuild them with identical 0/1 values);
+  - the PMI is computed in place (identical values: tested against the out-of-place formula for T = 1 and 2);
+  - the previous snapshot's PMI is dropped once the current frame exists;
+  - the t+1 frame is built before any adjacency is materialised;
+  - Eq. 14, squared distances and k-means' tolerance scale work in row blocks (2,048 rows), with no full-size temporaries;
+  - `reindex` copies in row blocks (exact).
+  - Measured peak, with tracemalloc on a 2,400-node graph with blocks scaled to the 30K proportion, over 3 snapshots: **5.7 units (PRINTED) and 5.6 (OURS)**, down from about 10. That is about 19 GiB at 30K nodes. Lean mode changes only the order of floating-point work: NMI equal to the default on 72/72 CPU snapshots tested.
+- **Native k-means seeding is now greedy k-means++**, as scikit-learn's is (2 + ln k candidates per step, keep the one that most lowers the potential). Its inertia now matches scikit-learn's: mean ratio 1.0000 on PMI matrices and on overlapping blobs (40 seeds each). The remaining per-snapshot NMI differences come from different random draws. Over 20 small sequences × 2 seeds, mean NMI is 0.015 lower with the native k-means (paired SE 0.005, optimistic because snapshots within a sequence are correlated), while scikit-learn against itself with another seed differs by 0.006. **Every study variant uses the native k-means, so comparisons within the study are unaffected.** Comparisons with our earlier CPU results carry this small difference, and the write-up must say so.
+- **Smoke Part 1 now checks the right things:** (a) GPU against its CPU twin, per-snapshot NMI within 0.02; (b) native k-means on the GPU reaches scikit-learn's inertia within 1%. The CPU default is printed for information only.
+- **Bug found by the saved-run check:** frames held the array module, so run checkpoints (which pickle the method state) failed. Frames now store the backend name. New test: the method state pickles.
+- **Regression tools are now in the repo** (`scripts/dev/equivalence_dump.py`, `scripts/dev/rerun_saved.py`), since the scratch folder is cleared between sessions.
+
+**Regression checks** (defaults): identical to `c316d85` on 6 configurations, including one that hits Eq. 6's cap at every step; saved run `e4b_x_diag_elbow_absolute` identical in all 31 non-timing columns; 153 tests pass; ruff and pyright clean.
+

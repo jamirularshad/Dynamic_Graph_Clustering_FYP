@@ -1,10 +1,14 @@
-"""Check the GPU path before any long run (design log, 2026-12-14).
+"""Check the GPU path before any long run (design log, 2026-12-14 and 2026-12-15).
 
-Part 1 (always): a small planted sequence run three ways with the same seed:
-  cpu-default  NumPy float64 + scikit-learn k-means (the configuration of every earlier result)
-  cpu-gpulike  NumPy float32 + native k-means (the GPU code path, on the CPU)
-  gpu          CuPy  float32 + native k-means
-Per-snapshot NMI must agree within 0.05; the script exits non-zero if not.
+Part 1 (always), two checks; the script exits non-zero if either fails:
+  (a) Port: a small planted sequence run on the CPU and on the GPU with the same
+      settings (float32, native k-means, lean memory). Same algorithm and random
+      draws, so per-snapshot NMI must agree within 0.02 (only rounding differs).
+  (b) k-means: the native k-means on the GPU must reach scikit-learn's inertia
+      (within 1%) on PMI matrices.
+  The CPU default (float64, scikit-learn k-means) is printed for information only:
+  the native k-means draws different random numbers, which alone moves single
+  snapshots of a small graph by up to ~0.2 NMI (as a different seed does).
 
 Part 2 (with --data): both study bases, PRINTED and OURS (OURS uses PMI window 2, an
 extra dense n x n product), on the first --snapshots (at least 3) snapshots of a
@@ -34,10 +38,11 @@ from dgc.tracking.tracker import Tracker
 
 SMALL = SyntheticConfig(6, 40, 5, 0.3, 0.02, 0.02, [ScheduledEvent(2, "merge")])
 SMALL_PARAMS = {"r": 12, "n_iter": 60, "k_max": 10}
+GPU_LIKE = {"dtype": "float32", "kmeans_impl": "native", "lean_memory": True}
 MODES = {
-    "cpu-default": {},
-    "cpu-gpulike": {"dtype": "float32", "kmeans_impl": "native"},
-    "gpu": {"backend": "cupy", "dtype": "float32", "kmeans_impl": "native"},
+    "cpu-default": {},  # information only
+    "cpu-gpulike": GPU_LIKE,
+    "gpu": GPU_LIKE | {"backend": "cupy"},
 }
 
 
@@ -62,12 +67,29 @@ def part1() -> bool:
         out, secs = run(snapshots, ann, SMALL_PARAMS | extra)
         nmi[mode] = [r["nmi"] for r in out.rows]
         print(f"{mode:12s} {secs:6.1f}s  NMI per snapshot: {[round(x, 3) for x in nmi[mode]]}")
-    ok = all(
-        abs(a - b) <= 0.05
-        for mode in ("cpu-gpulike", "gpu")
-        for a, b in zip(nmi["cpu-default"], nmi[mode], strict=True)
+    gap = max(abs(a - b) for a, b in zip(nmi["cpu-gpulike"], nmi["gpu"], strict=True))
+    port_ok = gap <= 0.02
+    print(f"(a) port: max |NMI gpu - cpu-gpulike| = {gap:.4f}:", "PASS" if port_ok else "FAIL")
+
+    import numpy as np
+
+    from dgc.methods import backend as bk
+
+    ratios = []
+    for seed in range(4):
+        snaps, _ = generate(SMALL, seed=seed)
+        _, adj = D.adjacency(snaps[2])
+        m = D.ppmi(adj, 2)
+        _, sk = bk.fit_kmeans(m, 6, 10, seed, "sklearn")
+        _, nat = bk.fit_kmeans(cupy.asarray(m, dtype=cupy.float32), 6, 10, seed, "native", True)
+        ratios.append(nat / sk)
+    kmeans_ok = float(np.mean(ratios)) <= 1.01
+    print(
+        f"(b) k-means: GPU native / sklearn inertia = {[round(r, 4) for r in ratios]}:",
+        "PASS" if kmeans_ok else "FAIL",
     )
-    print("Part 1:", "PASS" if ok else "FAIL (NMI differs by more than 0.05)")
+    ok = port_ok and kmeans_ok
+    print("Part 1:", "PASS" if ok else "FAIL")
     return ok
 
 

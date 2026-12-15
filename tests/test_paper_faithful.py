@@ -93,13 +93,91 @@ def test_native_kmeans_recovers_blobs_and_elbow_agrees():
     assert D.elbow_k(blobs, 2, 8, seed=0, impl="native") == 3
 
 
-def test_gpu_code_path_on_numpy_float32_tracks_the_default(data):
-    """Native k-means and float32 (the GPU settings) give the same quality on CPU."""
+def test_native_kmeans_reaches_sklearn_inertia():
+    """The native k-means (greedy k-means++, Lloyd) finds solutions as good as
+    scikit-learn's. Per-snapshot NMI is not compared: the two draw different random
+    numbers, and on small graphs that alone moves single snapshots by up to ~0.2
+    (scikit-learn against itself with another seed moves them as much)."""
+    ratios = []
+    for seed in range(8):
+        snaps, _ = generate(PLANTED, seed=seed)
+        _, adj = D.adjacency(snaps[2])
+        m = D.ppmi(adj, 2)
+        for k in (3, 4, 6):
+            _, sk = bk.fit_kmeans(m, k, 10, seed, "sklearn")
+            _, nat = bk.fit_kmeans(m, k, 10, seed, "native")
+            ratios.append(nat / sk)
+    assert np.mean(ratios) < 1.002 and max(ratios) < 1.02
+
+
+def test_gpu_code_path_on_numpy_float32_runs(data):
+    """Native k-means and float32 (the GPU settings) run the whole sequence on CPU."""
     snapshots, ann = data
-    default = run(snapshots, ann)
-    gpu_like = run(snapshots, ann, kmeans_impl="native", dtype="float32")
-    for a, b in zip(default.rows, gpu_like.rows, strict=True):
-        assert b["nmi"] == pytest.approx(a["nmi"], abs=0.05)
+    out = run(snapshots, ann, kmeans_impl="native", dtype="float32")
+    assert all(0.0 <= r["nmi"] <= 1.0 for r in out.rows)
+
+
+@pytest.mark.parametrize(
+    "params", [{}, {"kmeans_impl": "native", "dtype": "float32"}, {"pmi_window": 1}]
+)
+def test_lean_memory_mode_matches_the_default(data, params):
+    """Lean mode (the GPU default) changes only the order of floating-point work."""
+    snapshots, ann = data
+    plain = run(snapshots, ann, **params)
+    lean = run(snapshots, ann, lean_memory=True, **params)
+    for a, b in zip(plain.rows, lean.rows, strict=True):
+        assert b["nmi"] == pytest.approx(a["nmi"], abs=1e-9)
+
+
+def test_method_state_can_be_pickled(data):
+    """Run checkpoints pickle the method state, frames included."""
+    import pickle
+
+    snapshots, _ = data
+    method = D.CausalDyGMF(D.DyGMFConfig(r=10, n_iter=10, k_max=8), seed=1)
+    for snap in snapshots[:3]:
+        method.step(snap)
+    restored = pickle.loads(pickle.dumps(method.get_state()))
+    assert np.array_equal(restored["prev"].adj, method.core.prev.adj)
+
+
+def test_aligned_adjacency_equals_reindex():
+    rng = np.random.default_rng(0)
+    edges = {(int(a), int(b)) for a, b in rng.integers(0, 40, size=(120, 2)) if a < b}
+    snap = GraphSnapshot(t=0, nodes=frozenset(range(40)), edges=frozenset(edges))
+    nodes, adj = D.adjacency(snap)
+    frame = D._Frame(0, nodes, *D.edge_positions(snap, nodes), pmi=None)
+    assert np.array_equal(frame.adj, adj)
+    target = np.array(sorted(set(range(10, 55)) - {12, 30}))  # drops and adds nodes
+    assert np.array_equal(frame.aligned_adj(target), D.reindex(adj, nodes, target))
+
+
+@pytest.mark.parametrize("window", [1, 2])
+def test_in_place_ppmi_equals_the_out_of_place_formula(window):
+    rng = np.random.default_rng(window)
+    upper = np.triu(rng.random((30, 30)) < 0.2, 1)
+    adj = (upper | upper.T).astype(float)
+    deg = adj.sum(1)
+    inv = np.where(deg > 0, 1 / np.maximum(deg, D.EPS), 0.0)
+    walk = inv[:, None] * adj
+    power, total = walk, walk.copy()
+    for _ in range(window - 1):
+        power = power @ walk
+        total += power
+    scaled = deg.sum() / window * total * inv[None, :]
+    expected = np.zeros_like(adj)
+    expected[scaled > 1] = np.log(scaled[scaled > 1])
+    assert np.array_equal(D.ppmi(adj, window), expected)
+
+
+def test_lean_helpers_agree_with_the_default():
+    rng = np.random.default_rng(3)
+    a, b = rng.random((5000, 40)), rng.random((7, 40))  # more rows than one block
+    assert np.allclose(bk.sqdist(a, b, lean=True), bk.sqdist(a, b))
+    assert bk.mean_column_variance(a, lean=True) == pytest.approx(bk.mean_column_variance(a))
+    w = [rng.random((5000, 60)) for _ in range(3)]
+    cents = [rng.random((4, 60)) for _ in range(3)]
+    assert np.allclose(D.eq14_scores(w, cents, 1, lean=True), D.eq14_scores(w, cents, 1))
 
 
 def test_invalid_switch_values_are_rejected():
