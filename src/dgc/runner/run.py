@@ -7,6 +7,7 @@ planted events go to the evaluation code alone.
 import argparse
 import json
 import math
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -100,11 +101,20 @@ def run_lookahead_sequence(
     tracker: Tracker,
     snapshots: list[GraphSnapshot],
     annotations: EvalAnnotations,
+    progress: bool = False,
 ) -> SequenceOutput:
-    """Like `run_sequence` for a method that needs t+1; rows record `available_at`."""
+    """Like `run_sequence` for a method that needs t+1; rows record `available_at`.
+
+    `progress` prints one line per finished snapshot (t, clusters, NMI, elapsed time),
+    so long runs can be followed; it does not change the results."""
     out = SequenceOutput(rows=[], predictions={}, identities={}, events=[])
     prev: GraphSnapshot | None = None
-    outputs = [adapter.step(snap) for snap in OnlineStream(snapshots)] + [adapter.finish()]
+    outputs, start = [], time.perf_counter()
+    for snap in [*OnlineStream(snapshots), None]:
+        delayed = adapter.finish() if snap is None else adapter.step(snap)
+        outputs.append(delayed)
+        if delayed is not None and progress:
+            _progress(delayed.snapshot, delayed.result, annotations, start)
     for delayed in outputs:
         if delayed is None:
             continue
@@ -112,6 +122,16 @@ def run_lookahead_sequence(
         _record(out, tracker, snap, prev, delayed.result, annotations, delayed.available_at)
         prev = snap
     return out
+
+
+def _progress(
+    snap: GraphSnapshot, result: StepResult, annotations: EvalAnnotations, start: float
+) -> None:
+    true = annotations.labels.get(snap.t)
+    nmi = f"{pm.nmi(true, result.labels):.3f}" if true is not None else "n/a"
+    k = len(set(result.labels.values()))
+    minutes = (time.perf_counter() - start) / 60
+    print(f"snapshot t={snap.t} done: k={k} NMI={nmi} elapsed {minutes:.1f} min", flush=True)
 
 
 def _record(
@@ -236,6 +256,7 @@ def run(
     params: dict[str, Any] | None = None,
     name: str | None = None,
     clear_params: bool = False,
+    progress: bool = False,
 ) -> Path:
     """Run one config. Overrides replace the config's seeds, method and run name;
     `params` are merged into the method parameters, after dropping the config's own
@@ -266,7 +287,7 @@ def run(
     if isinstance(clusterer, LookaheadAdapter):
         if resume_path:
             raise ValueError("lookahead runs do not support resuming")
-        out = run_lookahead_sequence(clusterer, tracker, snapshots, annotations)
+        out = run_lookahead_sequence(clusterer, tracker, snapshots, annotations, progress)
     else:
         out = run_sequence(
             clusterer,

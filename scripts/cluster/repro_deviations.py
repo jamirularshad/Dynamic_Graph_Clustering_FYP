@@ -151,7 +151,7 @@ def main() -> None:
     data_seed, algo_seed, variant = all_tasks[args.task]
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
         yaml.safe_dump(config_for(data_seed, algo_seed, variant), f, sort_keys=False)
-    print(run(Path(f.name), args.out))
+    print(run(Path(f.name), args.out, progress=True))
 
 
 if __name__ == "__main__":
