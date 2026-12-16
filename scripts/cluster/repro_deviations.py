@@ -95,6 +95,12 @@ VARIANTS |= {
     "ours_mu1": OURS | {"mu": 1.0},
     "printed_mu1": PRINTED | {"mu": 1.0},
 }
+PILOTS = {
+    "ours_mover_oracle": OURS | {"mover_oracle": True},
+    "ours_warm": OURS | {"landmark_init": "warm"},
+    "ours_pmi_shift": OURS | {"eq14_mode": "pmi"},
+}
+VARIANTS |= PILOTS
 
 
 def tasks() -> list[tuple[int, int, str]]:
@@ -121,6 +127,7 @@ def config_for(data_seed: int, algo_seed: int, variant: str) -> dict:
         "event_tolerance": 1,
         "event_min_overlap": 0.5,
         "method_params": VARIANTS[variant],
+        **({"lookahead_outputs": 3} if variant in PILOTS else {}),
         "data": {
             "source": "birthdeath",
             "path": f"data/birthdeath_paper/seed{data_seed}",
@@ -150,7 +157,9 @@ def main() -> None:
         return
     if args.list or args.task is None:
         for v in VARIANTS:
-            print(f"{v:36s} {describe(v)}")
+            first = all_tasks.index((DATA_SEEDS[0], ALGO_SEEDS[0], v))
+            suffix = " (3 outputs)" if v in PILOTS else ""
+            print(f"{first:3d}  {v:36s} {describe(v)}{suffix}")
         print(
             f"{len(VARIANTS)} variants x {len(DATA_SEEDS)} datasets x {len(ALGO_SEEDS)} "
             f"algorithm seeds = {len(all_tasks)} tasks; SLURM: --array=0-{len(all_tasks) - 1}"

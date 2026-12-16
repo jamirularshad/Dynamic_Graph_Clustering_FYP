@@ -29,9 +29,49 @@ Order matters: each step checks the one before it.
 5. **Run the study** (180 runs: 18 variants x 5 datasets x 2 algorithm seeds). On the
    "normal" QOS (2 submitted jobs, 1 GPU, 6 h per user) use the self-chaining runner,
    which runs one task per job, one job at a time:
-   `mkdir -p logs && sbatch scripts/cluster/repro_chain.sbatch 0 19` (the two bases),
+   `mkdir -p logs && sbatch scripts/cluster/repro_chain.sbatch scripts/cluster/stage_a_order.txt`
+   (the two bases and three diagnostics),
    then the reduced stage B (80 runs, design log 2026-12-15):
    `sbatch scripts/cluster/repro_chain.sbatch scripts/cluster/stage_b_tasks.txt`. `repro_array.sbatch` is for
    a QOS that allows many submitted jobs.
 
 What each variant changes: `python scripts/cluster/repro_deviations.py --list`.
+
+## Round 4 NMI diagnostics
+
+From the repository root, inspect existing runs and count membership changes on the CPU.
+
+```bash
+python scripts/cluster/selection_report.py results/repro_bd30k/ours/*/per_snapshot.csv
+python scripts/cluster/truth_drift.py data/birthdeath_paper/seed1
+```
+
+A mover has a reference label at both snapshots and changes community identity.
+New and returning nodes get mandatory updates outside the selected slots. Unlabelled
+nodes compete for those slots. For M observed movers, S selected slots and H movers
+selected, `n_missed_budget` is max(0, M − S) and `n_missed_ranking` is min(M, S) − H.
+These measure coverage of known movers. Other nodes may also benefit from updates.
+
+On a GPU allocation, compare the original score, its two terms, the PMI variant and
+random selection using the same frames, without factorisation. The default evaluates
+t1 and t2 using t0 through t3. Use `--backend numpy` for small CPU fixtures.
+
+```bash
+python scripts/cluster/score_diagnostic.py data/birthdeath_paper/seed1
+```
+
+The following pilots use dataset 1 and algorithm seed 101. Compare them with the
+first three rows of task 10. Each produces t0–t2 with t3 as lookahead for t2.
+
+| Task | Change from ours at μ = 0.16 |
+| --- | --- |
+| 200 | Use reference movers first, breaking ties and filling remaining slots by Eq. 14 then node ID. This supervised diagnostic is excluded from baseline comparisons. |
+| 210 | Initialise dynamic landmarks from their previous embedding and reuse their previous context column when available. Keep them free to update. |
+| 220 | Compute the centre-relative term on aligned PMI rows and retain adjacency for topology. Query all centre sets with the current row. |
+
+The Stage A chain reads its task list at each job start and skips completed tasks.
+Task 200 follows full-update controls 180 and 190. For an active chain using
+`stage_a_order.txt`, pulling this schedule on the cluster is sufficient.
+Tasks 210 and 220 are available separately after reviewing the oracle result.
+For a longer pilot, set `lookahead_outputs` in a separate YAML run config or omit
+it to evaluate the full sequence.

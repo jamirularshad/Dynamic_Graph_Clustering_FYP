@@ -115,6 +115,9 @@ class DyGMFConfig:
     # snapshots fit a 32 GB GPU. None = on for the cupy backend, off otherwise. Off
     # reproduces every earlier result bit for bit; on agrees up to rounding.
     lean_memory: bool | None = None
+    # Round 4 diagnostics. The PMI variant changes only the centre-relative term.
+    eq14_mode: str = "original"
+    landmark_init: str = "random"
 
     def __post_init__(self) -> None:
         if self.scorer not in SCORERS:
@@ -122,6 +125,8 @@ class DyGMFConfig:
         if self.budget not in BUDGET_RULES:
             raise ValueError(f"unknown budget rule {self.budget!r}; known: {list(BUDGET_RULES)}")
         choices = {
+            "eq14_mode": ("original", "topology", "shift", "pmi"),
+            "landmark_init": ("random", "warm"),
             "centre_update": CENTRE_UPDATES,
             "absent_lambda": ABSENT_LAMBDAS,
             "centre_distances": CENTRE_DISTANCES,
@@ -137,6 +142,8 @@ class DyGMFConfig:
         for name, allowed in choices.items():
             if getattr(self, name) not in allowed:
                 raise ValueError(f"unknown {name} {getattr(self, name)!r}; known: {list(allowed)}")
+        if self.eq14_mode != "original" and self.scorer != "eq14":
+            raise ValueError("eq14_mode requires the eq14 scorer")
         if self.backend == "cupy" and self.scorer not in ("eq14", "random"):
             raise ValueError("backend cupy supports only the eq14 and random scorers")
 
@@ -367,7 +374,11 @@ def biclustering_penalty(c_block: np.ndarray, k: int) -> np.ndarray:
 
 
 def eq14_scores(
-    w_rows: list[np.ndarray], centres: list[np.ndarray], current: int, lean: bool = False
+    w_rows: list[np.ndarray],
+    centres: list[np.ndarray],
+    current: int,
+    lean: bool = False,
+    term: str = "both",
 ) -> np.ndarray:
     """Eq. 14: topology change plus shift relative to the nearest centres.
 
@@ -382,19 +393,46 @@ def eq14_scores(
         out = xp.empty(n, dtype=w_rows[current].dtype)
         for start in range(0, n, bk.BLOCK):
             sl = slice(start, start + bk.BLOCK)
-            out[sl] = eq14_scores([w[sl] for w in w_rows], centres, current)
+            out[sl] = eq14_scores([w[sl] for w in w_rows], centres, current, term=term)
         return out
     w_t = w_rows[current]
     w_bar = sum(w_rows) / len(w_rows)
+    if term == "topology":
+        return ((w_t - w_bar) ** 2).sum(axis=1)
 
     def nearest(cent: np.ndarray) -> np.ndarray:
         return cent[sqdist(w_t, cent).argmin(axis=1)]
 
     theta_t = nearest(centres[current])
     theta_bar = sum(nearest(c) for c in centres) / len(centres)
-    topo = ((w_t - w_bar) ** 2).sum(axis=1)
     shift = (((w_t - theta_t) - (w_bar - theta_bar)) ** 2).sum(axis=1)
-    return topo + shift
+    if term == "shift":
+        return shift
+    return ((w_t - w_bar) ** 2).sum(axis=1) + shift
+
+
+def frame_scores(
+    prev: _Frame, frame: _Frame, ahead: _Frame | None, mode: str, lean: bool
+) -> np.ndarray:
+    """Score aligned frames independently of factorisation for paired selection diagnostics."""
+    nodes = frame.nodes
+    w_rows = [prev.aligned_adj(nodes), frame.adj]
+    centres = [reindex(prev.centres, prev.nodes, nodes, rows=False), frame.centres]
+    if ahead is not None:
+        w_rows.append(ahead.aligned_adj(nodes))
+        centres.append(reindex(ahead.centres, ahead.nodes, nodes, rows=False))
+    if mode != "pmi":
+        term = "both" if mode == "original" else mode
+        return eq14_scores(w_rows, centres, current=1, lean=lean, term=term)
+
+    # Release the dense adjacency matrices before aligning PMI. Keep the
+    # original nearest-centre convention (query every centre set at t).
+    topo = eq14_scores(w_rows, centres, current=1, lean=lean, term="topology")
+    del w_rows
+    pmi_rows = [reindex(prev.pmi, prev.nodes, nodes), frame.pmi]
+    if ahead is not None:
+        pmi_rows.append(reindex(ahead.pmi, ahead.nodes, nodes))
+    return topo + eq14_scores(pmi_rows, centres, current=1, lean=lean, term="shift")
 
 
 def _row_normalise(x):
@@ -568,7 +606,7 @@ class DyGMFCore:
         timings: dict[str, float] = {}
         start = self._tick()
         frame = self._frame(cur, self.prev)
-        if self.prev is not None:
+        if self.prev is not None and self.cfg.eq14_mode != "pmi":
             # The previous PMI only served as m_{t-1} for this frame: drop it. A copy is
             # swapped in (not mutated), so a saved state sharing the frame stays intact.
             self.prev = dataclasses.replace(self.prev, pmi=None)
@@ -586,6 +624,8 @@ class DyGMFCore:
             dynamic, selected = np.ones(n, dtype=bool), np.zeros(n, dtype=bool)
         else:
             dynamic, selected = self._dynamic_mask(frame, nxt)
+            if self.cfg.eq14_mode == "pmi":
+                self.prev = dataclasses.replace(self.prev, pmi=None)
         timings["score"] = self._tick() - tick
 
         tick = self._tick()
@@ -630,6 +670,9 @@ class DyGMFCore:
             **self.last_budget,
         )
 
+    def _selection_order(self, t: int, nodes: np.ndarray, scores: np.ndarray) -> np.ndarray:
+        return np.lexsort((nodes, -scores))
+
     def _dynamic_mask(
         self, frame: _Frame, nxt: GraphSnapshot | None
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -641,7 +684,7 @@ class DyGMFCore:
         self.last_scores = scores[~mandatory]
         budget = self.budget_rule.budget(self.last_scores, len(nodes), frame.t)
         selected = np.zeros(len(nodes), dtype=bool)
-        order = np.lexsort((nodes, -scores))
+        order = self._selection_order(frame.t, nodes, scores)
         selected[[i for i in order if not mandatory[i]][: budget.requested]] = True
         self.last_budget = {
             "raw_candidates": budget.raw_candidates,
@@ -663,13 +706,8 @@ class DyGMFCore:
             # its PMI work never overlaps the three aligned adjacency matrices.
             if nxt is not None:
                 self.ahead = self._frame(nxt, frame)
-            w_rows = [prev.aligned_adj(nodes), frame.adj]
-            centres = [reindex(prev.centres, prev.nodes, nodes, rows=False), frame.centres]
-            if nxt is not None:
-                assert self.ahead is not None
-                w_rows.append(self.ahead.aligned_adj(nodes))
-                centres.append(reindex(self.ahead.centres, self.ahead.nodes, nodes, rows=False))
-            return eq14_scores(w_rows, centres, current=1, lean=self.lean)
+            ahead = self.ahead if nxt is not None else None
+            return frame_scores(prev, frame, ahead, self.cfg.eq14_mode, self.lean)
         w_t, w_prev = frame.adj, prev.aligned_adj(nodes)
         if name == "random":
             return self._rng(frame.t, "score").random(len(nodes))
@@ -713,10 +751,12 @@ class DyGMFCore:
         phi = _row_normalise(self._arr(rng.random((n_u, r))))
         psi = self._arr(rng.random((r, n_u)))
         for row, i in enumerate(lm):
-            if fixed[row]:
-                phi[row], psi[:, row] = self.phi[ids[i]], self.psi[ids[i]]
-            elif promoted[row]:
-                phi[row] = self.emb[ids[i]]
+            node = ids[i]
+            warm = cfg.landmark_init == "warm" and dynamic[i]
+            if fixed[row] or (warm and node in self.phi):
+                phi[row], psi[:, row] = self.phi[node], self.psi[node]
+            elif promoted[row] or (warm and node in self.emb):
+                phi[row] = self.emb[node]
         free = ~fixed
         phi_free = free & ~promoted
         free_d, phi_free_d = self._dev(free), self._dev(phi_free)

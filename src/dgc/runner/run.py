@@ -102,6 +102,7 @@ def run_lookahead_sequence(
     snapshots: list[GraphSnapshot],
     annotations: EvalAnnotations,
     progress: bool = False,
+    max_outputs: int | None = None,
 ) -> SequenceOutput:
     """Like `run_sequence` for a method that needs t+1; rows record `available_at`.
 
@@ -110,7 +111,11 @@ def run_lookahead_sequence(
     out = SequenceOutput(rows=[], predictions={}, identities={}, events=[])
     prev: GraphSnapshot | None = None
     outputs, start = [], time.perf_counter()
-    for snap in [*OnlineStream(snapshots), None]:
+    # Stop after the last requested output, retaining its real t+1 when available.
+    inputs = [*OnlineStream(snapshots), None]
+    if max_outputs is not None:
+        inputs = inputs[: max_outputs + 1]
+    for snap in inputs:
         delayed = adapter.finish() if snap is None else adapter.step(snap)
         outputs.append(delayed)
         if delayed is not None and progress:
@@ -201,11 +206,12 @@ def _selection(
     """Changed-node diagnostic: score-selected nodes against nodes whose reference
     community changed between t-1 and t. A diagnostic only: useful updates can include
     neighbours whose labels did not change."""
-    if not result.selected or before is None or after is None:
+    if before is None or after is None or (not result.selected and result.actual_budget is None):
         return {}
     changed = {n for n in after if n in before and before[n] != after[n]}
     hits = len(result.selected & changed)
-    precision = hits / len(result.selected)
+    slots = len(result.selected)
+    precision = hits / slots if slots else float("nan")
     recall = hits / len(changed) if changed else float("nan")
     f1 = (
         2 * precision * recall / (precision + recall)
@@ -214,6 +220,9 @@ def _selection(
     )
     return {
         "n_changed": len(changed),
+        "n_movers_selected": hits,
+        "n_missed_budget": max(len(changed) - slots, 0),
+        "n_missed_ranking": min(len(changed), slots) - hits,
         "sel_precision": precision,
         "sel_recall": recall,
         "sel_f1": f1,
@@ -287,7 +296,13 @@ def run(
     if isinstance(clusterer, LookaheadAdapter):
         if resume_path:
             raise ValueError("lookahead runs do not support resuming")
-        out = run_lookahead_sequence(clusterer, tracker, snapshots, annotations, progress)
+        out = run_lookahead_sequence(
+            clusterer, tracker, snapshots, annotations, progress, config.lookahead_outputs
+        )
+        if config.lookahead_outputs is not None:
+            annotations = replace(
+                annotations, events=[e for e in annotations.events if e.t in out.predictions]
+            )
     else:
         out = run_sequence(
             clusterer,

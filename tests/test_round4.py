@@ -1,0 +1,100 @@
+"""Regression tests for the opt-in Birth-30K diagnostics."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from dgc.data.synthetic import SyntheticConfig, generate
+from dgc.data.types import EvalAnnotations, GraphSnapshot
+from dgc.methods import dygmf as d
+from dgc.methods.lookahead import LookaheadAdapter
+from dgc.runner.config import RunConfig, build_method
+from dgc.runner.run import _selection, run_lookahead_sequence
+from dgc.tracking.tracker import Tracker
+
+DATA = SyntheticConfig(4, 15, 4, 0.5, 0.01, 0.1)
+CONFIG = RunConfig("pilot", DATA, "dygmf_lookahead", 1, 101, 0.3, 1, 0.5)
+
+
+@pytest.mark.parametrize("movers", [{4}, {2, 3, 4}])
+def test_mover_oracle_keeps_budget_and_mandatory_nodes(movers, monkeypatch):
+    before = {i: 0 for i in range(5)}
+    after = {i: int(i in movers) for i in range(6)}
+    ann = EvalAnnotations({0: before, 1: after})
+    cfg = replace(CONFIG, method_params={"mover_oracle": True, "mu": 0.3})
+    adapter = build_method(cfg, ann)
+    assert isinstance(adapter, LookaheadAdapter)
+    core = adapter.core
+    core.emb = dict.fromkeys(before)
+    # New node 5 has the highest score. Ties between 1 and 2 go to the lower ID.
+    monkeypatch.setattr(core, "_scores", lambda *_: np.array([1, 3, 3, 2, 0, 9]))
+    frame = d._Frame(1, np.arange(6), np.array([]), np.array([]), None)
+    dynamic, selected = core._dynamic_mask(frame, None)
+    assert set(np.flatnonzero(selected)) == ({1, 4} if len(movers) == 1 else {2, 3})
+    assert dynamic[5] and dynamic.sum() == 3
+    with pytest.raises(ValueError, match="lookahead"):
+        build_method(replace(cfg, method="dygmf_causal"), ann)
+
+
+@pytest.mark.parametrize(
+    "params", [{"mover_oracle": True}, {"landmark_init": "warm"}, {"eq14_mode": "pmi"}]
+)
+def test_pilot_uses_fourth_input_for_third_output(params):
+    snaps, ann = generate(DATA, 1)
+    config = replace(CONFIG, method_params={"r": 6, "k_max": 6, "n_iter": 4} | params)
+
+    def run(limit):
+        return run_lookahead_sequence(
+            build_method(config, ann), Tracker(0.3), snaps, ann, max_outputs=limit
+        )
+
+    pilot, full = run(3), run(None)
+    assert [row["available_at"] for row in pilot.rows] == [1, 2, 3]
+    assert pilot.predictions == {t: full.predictions[t] for t in range(3)}
+    for row in pilot.rows[1:]:
+        assert row["n_selected"] == 10
+        assert row["n_changed"] == (
+            row["n_movers_selected"] + row["n_missed_budget"] + row["n_missed_ranking"]
+        )
+
+
+def test_pmi_shift_aligns_both_axes_and_preserves_topology(monkeypatch):
+    monkeypatch.setattr(d.bk, "BLOCK", 2)
+    core = d.DyGMFCore(d.DyGMFConfig(), 1, k_schedule={0: 2, 1: 2, 2: 2})
+    frames = []
+    for t, nodes in enumerate([(2, 3, 5, 8), (1, 2, 3, 5), (1, 2, 5, 8)]):
+        edges = frozenset(zip(nodes[:-1], nodes[1:], strict=True))
+        snap = GraphSnapshot(t, frozenset(nodes), edges)
+        frames.append(core._frame(snap, frames[-1] if frames else None))
+    target = frames[1].nodes
+    adj = [f.aligned_adj(target) for f in frames]
+    pmi = [d.reindex(f.pmi, f.nodes, target) for f in frames]
+    centres = [d.reindex(f.centres, f.nodes, target, rows=False) for f in frames]
+    nearest = [c[d.sqdist(pmi[1], c).argmin(1)] for c in centres]
+    residual = np.array(pmi) - nearest
+    topology = ((adj[1] - np.mean(adj, axis=0)) ** 2).sum(1)
+    shift = ((residual[1] - residual.mean(0)) ** 2).sum(1)
+    assert np.allclose(d.frame_scores(*frames, "pmi", True), topology + shift)
+    assert np.allclose(d.frame_scores(*frames, "topology", True), topology)
+
+
+def test_warm_start_restores_both_factors_before_optimisation():
+    snaps, _ = generate(DATA, 1)
+    cfg = d.DyGMFConfig(r=4, landmark_init="warm", mu=1, landmark_fraction=1, n_iter=0)
+    core = d.DyGMFCore(cfg, 1, k_schedule={0: 4, 1: 4})
+    core.process(snaps[0], None)
+    phi, psi = core.phi, core.psi
+    result = core.process(snaps[1], None)
+    assert result.selected == snaps[1].nodes
+    assert all(np.array_equal(core.phi[i], phi[i]) for i in phi)
+    assert all(np.array_equal(core.psi[i], psi[i]) for i in psi)
+
+
+def test_zero_slots_count_only_common_labelled_movers():
+    from dgc.methods.base import StepResult
+
+    result = StepResult(labels={}, updated_nodes=frozenset({4}), actual_budget=0)
+    row = _selection(result, {1: 1, 2: 0, 3: 0}, {1: 0, 2: 0, 4: 1})
+    assert row["n_missed_budget"] == 1 and row["n_missed_ranking"] == 0
+    assert row["sel_recall"] == 0 and np.isnan(row["sel_precision"])
