@@ -945,3 +945,14 @@ Synthetic training labels, if used later, must remain outside the deployment gra
 The school pilot already shows that strong planted-graph recall cannot establish
 real-graph performance. Calibrating the adaptive threshold on an initial window is
 a hypothesis to test. Hold tasks 210/220 and the full Stage B grid.
+
+## 2026-12-23 — High-school pilot has no movers
+
+The loader gives each student one class for the whole week (conflicting classes are an
+error), so the reference partition never changes: `n_changed` is 0 on all four transitions
+in all 35 pilot runs, while edge churn is 0.71–0.75. The pilot therefore tests stability
+under contact noise, not detection of membership change. "Random beat the profile at 16%"
+must be read that way: with no movers, the profile ranks nodes whose neighbour-class mix
+shifted by chance, and spreading updates at random does at least as well. It is not
+evidence that the profile misses real movers. A real network with genuine membership change
+(or planted moves on a real backbone) is needed to test that.
