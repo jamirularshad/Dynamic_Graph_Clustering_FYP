@@ -956,3 +956,46 @@ must be read that way: with no movers, the profile ranks nodes whose neighbour-c
 shifted by chance, and spreading updates at random does at least as well. It is not
 evidence that the profile misses real movers. A real network with genuine membership change
 (or planted moves on a real backbone) is needed to test that.
+
+## 2026-12-23 — Reliability audit of the near-perfect selection recall
+
+The CSV arithmetic was independently checked against the archived task 10 run.
+All 16 score-bench rows give integer hit counts that agree with their precision,
+recall, target slots and reference mover counts. Eq. 14 matches the archived
+in-run counts exactly. At t1 the profile found 4,014/4,022 movers (99.801% recall)
+and selected 712 other nodes (84.934% precision). At t2 it found 3,867/3,871
+(99.897% recall) and selected 774 other nodes (83.323% precision). The archive
+contains neither the raw graphs nor the individual score rankings, so these
+checks do not independently reproduce the 30K profile scores or AP.
+
+The score-bench code uses only the previous frame's inferred centre partition
+and the two aligned adjacency matrices for the profile. The separate
+`profile_truth` row uses reference memberships. A regression test independently
+recomputes the score with explicit neighbour counts and SciPy's Jensen–Shannon
+distance squared. It also changes reference labels and the future graph while
+holding the two input graphs fixed and checks that the original profile scores
+are identical. This tests score-level information flow. The full benchmark
+loader still uses the community files to identify isolated members and construct
+a common node index. A strict edge-only input sensitivity analysis remains open.
+
+**Audit protocol.** Before interpreting the full pilot, independently verify the
+raw timeline covers each community line once, flag overlapping memberships,
+match reference mover counts, verify the dataset hash, recompute NMI from the
+saved predictions, and reproduce profile ranking hits from the two graphs and
+the previous prediction. Use the same eligible nodes and budget. Report any
+count differences, including numerical ties at the budget boundary.
+Compare recall and AP against lowest degree, absolute degree change, random
+and a profile using a shuffled previous predicted partition (seed fixed by run
+seed and transition). This addresses the negative degree correlation observed
+in the score bench. If any simple control matches the profile, investigate the
+generator's degree or membership structure before claiming that neighbour
+communities explain the gain. Use the same controls on subsequent held-out
+data. The audit is exploratory and the two original transitions remain a
+development result. Report recall and clustering NMI as separate metrics. The
+0.94 edge churn statistic is symmetric-difference divided by union and should
+be labelled accordingly.
+
+`scripts/cluster/audit_profile.py` performs the audit on the completed causal run
+on CPU. `score_diagnostic.py --audit` independently checks the original profile
+score vector and adds the degree and shuffled-partition controls on a rerun of
+the score test bench. No additional 30K audit results have been obtained yet.

@@ -13,6 +13,13 @@
 #SBATCH --output=logs/scores_%j.out
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
+AUDIT=()
+SUFFIX=""
+if [[ ${1:-} == --audit ]]; then
+  AUDIT=(--audit)
+  SUFFIX="_audit"
+  shift
+fi
 SEEDS=("${@:-1}")
 module load python/3.12
 source .venv/bin/activate
@@ -21,14 +28,14 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 git log --oneline -1
 mkdir -p results/score_diagnostic
 for SEED in "${SEEDS[@]}"; do
-  OUT=results/score_diagnostic/seed$SEED.csv
+  OUT=results/score_diagnostic/seed${SEED}${SUFFIX}.csv
   if [[ -s $OUT ]]; then
     echo "seed $SEED: $OUT exists, skipped"
     continue
   fi
   echo "seed $SEED start $(date -Is)"
   # Write to a temporary file so a run cut off by the time limit leaves no partial CSV.
-  python -u scripts/cluster/score_diagnostic.py "data/birthdeath_paper/seed$SEED" --outputs 3 >"$OUT.part"
+  python -u scripts/cluster/score_diagnostic.py "data/birthdeath_paper/seed$SEED" --outputs 3 "${AUDIT[@]}" >"$OUT.part"
   mv "$OUT.part" "$OUT"
   echo "seed $SEED end $(date -Is)"
   cat "$OUT"

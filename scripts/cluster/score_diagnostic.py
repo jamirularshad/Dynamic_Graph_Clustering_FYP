@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from audit_profile import audit_transition, raw_partitions
+from audit_profile import profile_scores as independent_profile
 from repro_deviations import OURS
 from scipy.stats import spearmanr
 from sklearn.metrics import average_precision_score
@@ -33,7 +35,7 @@ def truth_labels(reference: dict) -> tuple[dict, int]:
     return {n: ids[c] for n, c in reference.items()}, len(ids)
 
 
-def compare(snapshots, annotations, core, outputs):
+def compare(snapshots, annotations, core, outputs, audit=False):
     prev = core._frame(snapshots[0], None)
     cur = core._frame(snapshots[1], prev)
     for i in range(1, min(outputs, len(snapshots))):
@@ -45,6 +47,7 @@ def compare(snapshots, annotations, core, outputs):
         moved = np.array([before.get(n) != after.get(n) for n in ids], dtype=bool) & known
         budget = math.ceil(core.cfg.mu * len(cur.nodes))
         full_degree = np.bincount(np.concatenate((cur.u, cur.v)), minlength=len(cur.nodes))
+        past_prediction = centre_labels(prev, core.lean)
         modes = (
             "original",
             "topology",
@@ -61,7 +64,12 @@ def compare(snapshots, annotations, core, outputs):
             elif mode == "degree":
                 scores = full_degree.astype(float)
             elif mode == "profile":
-                scores = profile_scores(prev, cur, centre_labels(prev, core.lean), prev.k)
+                scores = profile_scores(prev, cur, past_prediction, prev.k)
+                if audit:
+                    independent, _ = independent_profile(
+                        snapshots[i - 1], snapshots[i], cur.nodes, past_prediction
+                    )
+                    np.testing.assert_allclose(scores, independent, atol=1e-12, rtol=1e-12)
             elif mode == "profile_truth":
                 labels, k = truth_labels(before)
                 scores = profile_scores(prev, cur, labels, k)
@@ -86,6 +94,18 @@ def compare(snapshots, annotations, core, outputs):
                 if len(ids) and np.ptp(full_degree[eligible]) and np.ptp(scores)
                 else np.nan,
             }
+        if audit:
+            for row in audit_transition(
+                snapshots[i - 1],
+                snapshots[i],
+                before,
+                after,
+                past_prediction,
+                core.cfg.mu,
+                core.seed,
+            ):
+                if row["mode"] in ("low_degree", "degree_change", "shuffled_profile"):
+                    yield {k: v for k, v in row.items() if k != "hits"}
         prev, cur = cur, ahead
 
 
@@ -95,14 +115,23 @@ def main():
     parser.add_argument("--outputs", type=int, default=3)
     parser.add_argument("--backend", choices=["numpy", "cupy"], default="cupy")
     parser.add_argument("--seed", type=int, default=101)
+    parser.add_argument("--audit", action="store_true", help="independent scoring and controls")
     args = parser.parse_args()
     snapshots, annotations = load_birthdeath(args.path, 100000, 0, include_unassigned=True)
+    if args.audit:
+        raw = raw_partitions(args.path, "birthdeath")
+        for prev, cur in zip(snapshots[:-1], snapshots[1:], strict=True):
+            before, after = raw[prev.t], raw[cur.t]
+            raw_movers = sum(before[n] != after[n] for n in before.keys() & after.keys())
+            before, after = annotations.labels[prev.t], annotations.labels[cur.t]
+            if raw_movers != sum(before[n] != after[n] for n in before.keys() & after.keys()):
+                raise ValueError(f"t={cur.t}: mover counts disagree with raw community timeline")
     if min(args.outputs, len(snapshots)) < 2:
         parser.error("at least two snapshots are required")
     params = {k: v for k, v in OURS.items() if k != "k_mode"}
     params.update(backend=args.backend, lean_memory=True)
     core = DyGMFCore(DyGMFConfig(**params), seed=args.seed)
-    rows = pd.DataFrame(compare(snapshots, annotations, core, args.outputs))
+    rows = pd.DataFrame(compare(snapshots, annotations, core, args.outputs, audit=args.audit))
     print(rows.to_csv(index=False), end="")
 
 

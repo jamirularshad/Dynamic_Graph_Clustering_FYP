@@ -94,3 +94,22 @@ sbatch --array=230 scripts/cluster/repro_array.sbatch
 ```
 
 Leave Stage B and tasks 210/220 on hold pending this pilot.
+
+## Independent reliability audit
+
+After task 230 finishes, recompute its recorded NMI and profile selection from
+its saved predictions and the raw graphs on CPU. The audit also checks the
+raw timeline and compares against low-degree, degree-change and shuffled-
+partition controls. Review the profile `hits` against `reported_hits`.
+
+```bash
+python scripts/cluster/audit_profile.py data/birthdeath_paper/seed1 results/repro_bd30k/ours_causal_profile/*
+```
+
+For an independent per-node check of the original diagnostic bench and the same
+extra controls, the opt-in GPU job writes a separate `seed1_audit.csv` and leaves
+the historical `seed1.csv` intact. Run after inspecting the full pilot if needed.
+
+```bash
+sbatch scripts/cluster/score_diagnostic.sbatch --audit 1
+```

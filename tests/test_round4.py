@@ -185,3 +185,63 @@ def test_causal_profile_task_is_appended_and_uses_full_sequence():
     assert "lookahead_outputs" not in config
     assert config["method_params"] == rd.OURS | {"scorer": "profile"}
     assert 230 not in rd.stage_b()
+
+
+def test_score_bench_profile_ignores_reference_and_future(monkeypatch):
+    """Audit the actual diagnostic: capture profile scores before evaluation."""
+    import sys
+    from pathlib import Path
+
+    from scipy.spatial.distance import jensenshannon
+
+    sys.path.insert(0, str(Path(__file__).parents[1] / "scripts" / "cluster"))
+    import score_diagnostic as sdg
+
+    snaps, ann = generate(replace(DATA, events=[ScheduledEvent(1, "birth")]), 1)
+    cfg = d.DyGMFConfig(r=8, k_max=8, kmeans_impl="native", dtype="float32", lean_memory=True)
+    original = sdg.profile_scores
+    captured = []
+
+    def checked(prev, cur, labels, k):
+        scores = original(prev, cur, labels, k)
+
+        # Independently count neighbours by community directly from the edges.
+        def counts(frame):
+            active = set(cur.nodes.tolist())
+            result = {node: np.zeros(k + 2) for node in active}
+            for a, b in zip(frame.nodes[frame.u], frame.nodes[frame.v], strict=True):
+                if a in active and b in active:
+                    result[a][labels.get(b, k)] += 1
+                    result[b][labels.get(a, k)] += 1
+            for value in result.values():
+                if not value.sum():
+                    value[-1] = 1
+            return np.stack([result[n] for n in cur.nodes])
+
+        ref = jensenshannon(counts(prev), counts(cur), base=2, axis=1) ** 2
+        assert np.allclose(scores, ref, atol=1e-12)
+        captured.append((dict(labels), scores.copy()))
+        return scores
+
+    monkeypatch.setattr(sdg, "profile_scores", checked)
+
+    def first_transition(sequence, annotations):
+        captured.clear()
+        rows = list(sdg.compare(sequence, annotations, d.DyGMFCore(cfg, 101), outputs=2))
+        assert len(captured) == 2  # profile, then the reference-label diagnostic
+        assert all(r["t"] == 1 for r in rows)
+        return captured[0], captured[1]
+
+    normal, oracle = first_transition(snaps, ann)
+    audited = list(sdg.compare(snaps, ann, d.DyGMFCore(cfg, 101), outputs=2, audit=True))
+    assert {r["mode"] for r in audited} >= {"low_degree", "degree_change", "shuffled_profile"}
+    # Change both previous and current reference labels and replace the future graph.
+    rng = np.random.default_rng(777)
+    scrambled = EvalAnnotations(
+        {t: {n: int(rng.integers(4)) for n in p} for t, p in ann.labels.items()}
+    )
+    alternative = snaps[:2] + [replace(snaps[2], edges=frozenset())]
+    perturbed, perturbed_oracle = first_transition(alternative, scrambled)
+    assert normal[0] == perturbed[0]
+    assert np.array_equal(normal[1], perturbed[1])
+    assert oracle[0] != perturbed_oracle[0]
