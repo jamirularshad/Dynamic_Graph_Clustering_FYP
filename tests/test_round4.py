@@ -98,3 +98,22 @@ def test_zero_slots_count_only_common_labelled_movers():
     row = _selection(result, {1: 1, 2: 0, 3: 0}, {1: 0, 2: 0, 4: 1})
     assert row["n_missed_budget"] == 1 and row["n_missed_ranking"] == 0
     assert row["sel_recall"] == 0 and np.isnan(row["sel_precision"])
+
+
+def test_score_diagnostic_sparse_profile_matches_dense_scorer():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).parents[1] / "scripts" / "cluster"))
+    import score_diagnostic as sdg
+
+    from dgc.methods import scores as sc
+
+    snaps, _ = generate(DATA, 1)
+    core = d.DyGMFCore(d.DyGMFConfig(r=4, k_max=6), 1)
+    prev = core._frame(snaps[0], None)
+    cur = core._frame(snaps[1], prev)
+    labels = sdg.centre_labels(prev, False)
+    known = np.array([labels.get(int(x), sc.UNKNOWN) for x in cur.nodes])
+    dense = sc.community_profile(cur.adj, prev.aligned_adj(cur.nodes), known, prev.k)
+    assert np.allclose(sdg.profile_scores(prev, cur, labels, prev.k), dense)
