@@ -708,3 +708,240 @@ The reviewer checked the round-3 sources (all 13 SHA-1s matched), confirmed R1�
 - Stage A task 0 (printed, dataset 1, seed 101) over all 10 snapshots: 0.687 0.599 0.539 0.489 0.446 0.416 0.391 0.371 0.354 0.344. The fall continues at every step.
 - Small CPU check (bundled Birth-Death, 10 communities, about 2.5K nodes, no unassigned nodes): printed 0.572 → 0.524, ours 1.000 → 0.989 over 10 snapshots. Only a slow drift, so the collapse needs the full 30K graph (48 communities, mixing 0.2).
 - Diagnostic on the GPU: `ours_mu1` and `printed_mu1` (tasks 180 and 190, dataset 1, seed 101) update every node at every snapshot. If the fall disappears, it comes from carrying static rows over between snapshots; if it stays, from the per-snapshot factorisation itself. They run straight after `ours` (task 10), via `stage_a_order.txt`.
+
+## 2026-12-16 — E8 real graph pilot protocol, fixed before running
+
+**Question.** How well does causal selection preserve agreement with known school classes
+on a real contact graph? Does the threshold calibrated on planted graphs transfer?
+
+**Data.** Use the [SocioPatterns 2013 high school sensor contacts](https://sociopatterns.org/datasets/high-school-contact-and-friendship-networks/)
+from [Mastrandrea, Fournet and Barrat (2015)](https://doi.org/10.1371/journal.pone.0136497).
+The compressed file has SHA-256 `ecf4a90312c8d72057f72e936c366b470e63876da7db846300044795f045e2ea`.
+Use all five observed days in Europe/Paris, ordered by interval end date. The first day
+starts at noon. Keep participants with contacts that day and stable anonymous IDs.
+Use one unweighted undirected edge per distinct pair per day. Class labels are for
+evaluation only. They measure class agreement and give no reference for social events.
+
+**Design.** One graph sequence, five paired algorithm seeds (101–105), one CPU thread.
+Use elbow k (2–20), r = 20, 100 iterations, retained promoted embeddings and fresh
+centre distances. Compare causal community profiles at 16% against random selection
+at 16%, lookahead Eq. 14 at 16%, full updating and daily Louvain. Also compare the
+profile at 6% with the absolute rule using the frozen threshold 0.1087186679325281
+from `reports/e4b_confirm_selection.json` and the existing 2% and 60% caps.
+Initialise all nodes on day one. Later arrivals and returns are mandatory.
+
+**Decision rule.** Average days 2–5 equally within seed, then average seeds. Report
+class NMI, adjusted Rand index, modularity and updated fraction including mandatory
+nodes. Record day one separately. Compare profile and random by paired NMI differences.
+Call the adaptive transfer promising only if mean NMI is within 0.005 of fixed 6% or
+higher and total recomputed rows fall by at least 15%. Report cap hits. These are
+exploratory comparisons on one school. Seeds measure algorithm variation. No timing
+or event recovery claims. Keep Birth-30K separate.
+
+## 2026-12-16 — E8 preliminary results on one school
+
+The [daily results](../reports/e8_highschool_daily.csv) cover 35 runs and 175 daily
+outputs. The 188,508 contact records cover 327 students in nine classes.
+Daily graphs contain 312, 310, 303, 295 and 299 active students respectively.
+All 35 manifests share graph hash `caee4990ace7d02ebe3abab57ff434c59348b36729273b4b48beafaf1e62d977`.
+An independent pass over the raw pairs and saved labels reproduced every daily NMI.
+
+Day one mean NMI was 0.9417 for every DyG-MF policy and 0.9603 for Louvain.
+The table averages days 2–5. Updates count all recomputed nodes, including arrivals.
+
+| Policy | Class NMI | Adjusted Rand | Modularity | Updated |
+|---|---:|---:|---:|---:|
+| Causal profile 6% | 0.9246 | 0.8902 | 0.6460 | 11.11% |
+| Causal profile 16% | 0.9160 | 0.8605 | 0.6413 | 21.14% |
+| Random 16% | 0.9310 | 0.8971 | 0.6466 | 21.14% |
+| Lookahead Eq. 14, 16% | 0.9351 | 0.9149 | 0.6495 | 21.14% |
+| Adaptive profile | 0.9228 | 0.8645 | 0.6513 | 55.61% |
+| Full DyG-MF | 0.9434 | 0.9162 | 0.6740 | 100% |
+| Daily Louvain | 0.9312 | 0.8535 | 0.6858 | 100% |
+
+**Selection.** At 16%, profile minus random NMI was −0.0149, −0.0113, −0.0213,
+−0.0244 and −0.0030 across seeds 101–105. Both updated 255 node rows per seed.
+School classes stay fixed while interactions vary. A change in contacts may reflect
+the daily timetable even when students keep the same class. This is a possible
+explanation to investigate.
+
+**Budget.** The adaptive threshold failed the workload criterion. Mean NMI was within
+0.005 of fixed 6%, but the adaptive policy updated 670.4 rows per seed versus 134.
+It reached the upper cap on one of 20 seed-day comparisons. These observations cover
+one week at one school. They leave performance under actual membership changes open.
+
+![Pilot comparison of class agreement and work](../reports/figures/e8_highschool.png)
+
+**Reproduction.** Run these commands at the repository root in the project environment.
+The pilot checks the downloaded archive against the hash above.
+
+```bash
+mkdir -p data/sociopatterns
+curl -fL https://sociopatterns.org/assets/data/HighSchool2013_proximity_net.csv.gz -o data/sociopatterns/HighSchool2013_proximity_net.csv.gz
+.venv/bin/python scripts/e8_highschool.py
+```
+
+## 2026-12-22 — Birth-30K Stage A diagnostics
+
+TC1 at 14:17 SGT showed an empty queue, done markers for 0–19, 180, 190 and 200,
+and an empty failed directory. The three per-snapshot CSV blocks were identified
+from the order of the three directory arguments in the supplied terminal transcript.
+Their lengths, update counts and readouts agree with the expected variants. Run
+manifests were not included. [Extracted rows](../reports/bd30k_stage_a_diagnostics.csv)
+
+| Task | Updates | Snapshots | Mean NMI | Last observed NMI |
+| --- | --- | ---: | ---: | ---: |
+| 180, corrected | All nodes | 10 | 0.99589 | 0.98998 at t9 |
+| 190, printed | All nodes | 10 | 0.73102 | 0.75293 at t9 |
+| 200, corrected mover oracle | 16% selected plus mandatory arrivals | 3 | 0.99753 | 0.99478 at t2 |
+
+On the nine transitions of this sequence, ceil(0.16 × active nodes) exceeded the
+observed mover count by 619–839 slots. In the oracle pilot every mover was selected:
+4,022 of 4,726 slots at t1 and 3,871 of 4,641 slots at t2. In addition, 171 nodes
+required mandatory updates at t2. Oracle and corrected full-update t0 scores match
+exactly. High early oracle NMI supports investigating the label-free ranking first.
+It leaves later oracle performance and generalisation across datasets open.
+
+**Baseline check.** The review brief lists corrected dataset 1, seed 101 at 0.992
+initial NMI, whereas tasks 180 and 200 start at 0.997868. Check task 10's original
+CSV and compare the manifests' seeds, dataset hash, config and commit before reporting
+a paired effect. Use its selection recall to test how many movers Eq. 14 misses.
+The full-update run's recall of one is automatic. Hold Stage B and the warm-start
+pilot pending this check.
+
+## 2026-12-22 (later) — Matched baseline check: Eq. 14 ranking is close to random at 30K
+
+**Source.** `~/Downloads/round4_results.tar.gz` from TC1 (23 runs: manifests, per-snapshot
+CSVs, summaries and chain logs). Selection rows for `ours`, `ours_mu1` and the mover
+oracle: [bd30k_selection_matched.csv](../reports/bd30k_selection_matched.csv), built with
+`scripts/cluster/selection_report.py`.
+
+**Baseline pairing resolved.** Task 10 (`ours`, dataset 1, algorithm seed 101, run
+`bc00704146044aa2ac7f372ad625dc6b`) starts at NMI 0.997868, identical to tasks 180 and 200. The
+0.992 in the review brief is `ours` on dataset 1 with algorithm seed **102** (0.992290). All
+three runs share dataset hash `71f62bc1…`, seeds and every method parameter except the one
+under test (`mu: 1.0` for 180, `mover_oracle: true` for 200). Caveat: task 10 ran at commit
+`8a5692e`, tasks 180 and 200 at `cafcc9c`; all cluster manifests are `code_dirty: true`
+(untracked files on the cluster checkout). The Round 4 changes leave defaults unchanged
+(tests), and the identical t0 NMI is consistent with that.
+
+**Paired result (dataset 1, seed 101).**
+
+| t | Movers | Slots | Eq. 14: movers selected | Eq. 14 recall | Random recall | Oracle recall | NMI Eq. 14 | NMI oracle |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4,022 | 4,726 | 761 | 0.189 | 0.160 | 1.000 | 0.836 | 1.000 |
+| 2 | 3,871 | 4,641 | 748 | 0.193 | 0.161 | 1.000 | 0.725 | 0.995 |
+
+- `n_missed_budget` is 0 at every transition; all misses are ranking misses (3,261 at t1,
+  3,123 at t2, 2,596–2,955 later).
+- Across all 10 `ours` runs (5 datasets × 2 seeds), Eq. 14 recall is 0.18–0.22 at every
+  transition, against 0.16 expected from random selection. **At 30K, Eq. 14 selects
+  movers barely better than chance.**
+- Edge churn is 0.94 at every transition while about 15% of nodes move. Working
+  hypothesis (not yet tested): with almost every edge redrawn, Eq. 14's topology term is
+  large for nearly every node, so it ranks by degree or noise rather than by membership
+  change. `score_diagnostic.py` (`degree_rho`, AP) tests this directly.
+- In the oracle at t2, raw landmark cosine is 0.396 against 0.723 after column matching,
+  so re-estimated axes were permuted even when selection was perfect. NMI held over two
+  transitions; whether this matters over ten is open (H2).
+
+**Verdict (scoped).** On this sequence the decline at t1–t2 is explained by poor ranking,
+not by budget size: the budget covered every mover, Eq. 14 found about 19% of them, and
+selecting them all kept NMI at 0.995+. Open: oracle behaviour beyond t2, other datasets for
+the oracle, and whether a label-free score can close the gap.
+
+**Next.** Run `score_diagnostic.py` on dataset 1 (GPU, no factorisation) to rank Eq. 14,
+its two terms, the PMI variant, random and the causal community-profile score by mover
+recall and AP. Tasks 210/220 and Stage B stay on hold until then.
+
+## 2026-12-23 — Score test bench on Birth-30K: the causal profile finds the movers, Eq. 14 ranks by degree
+
+**Run.** TC1 job 76605, commit `49d46af`, `score_diagnostic.sbatch 1` (dataset 1, algorithm
+seed 101, frames t0–t3, no factorisation). [Rows](../reports/bd30k_score_diagnostic_seed1.csv).
+Slots are ceil(0.16 × active nodes); unlabelled nodes compete for them as in the experiment.
+
+| Score | Recall t1 | Recall t2 | AP t1 | AP t2 | Spearman with degree (t1) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eq. 14, original (lookahead) | 0.189 | 0.193 | 0.175 | 0.148 | 0.96 |
+| Eq. 14, topology term only | 0.182 | 0.192 | 0.164 | 0.173 | 0.99 |
+| Eq. 14, centre-shift term only | 0.211 | 0.210 | 0.190 | 0.155 | 0.92 |
+| Eq. 14, PMI centre term | 0.569 | 0.591 | 0.544 | 0.561 | −0.49 |
+| **Causal community profile** | **0.998** | **0.999** | **0.999** | **0.999** | −0.51 |
+| Profile on reference t-1 labels (diagnostic ceiling) | 1.000 | 1.000 | 1.000 | 1.000 | −0.50 |
+| Degree | 0.152 | 0.164 | 0.134 | 0.136 | 1.00 |
+| Random | 0.158 | 0.150 | 0.137 | 0.131 | 0.01 |
+
+- The offline recall of Eq. 14 (0.189, 0.193) matches its in-run recall in task 10 exactly,
+  so the bench reproduces the experiment's selection.
+- **Eq. 14 ranks by degree** (ρ = 0.96 at t1). With 94% of edges redrawn per snapshot its
+  topology term is large for every node and scales with degree; the hypothesis of
+  2026-12-22 is confirmed on this dataset. Its recall is within 3 points of random.
+- Computing the centre term on PMI rows (task 220's change) lifts recall to 0.57–0.59, so
+  the representation mismatch is real but is not the whole failure.
+- **The causal community profile, which never sees t+1 or any label, selects 99.8–99.9%
+  of movers**, within 0.2 points of the same score fed reference labels. Its t-1 labels
+  here are the previous frame's nearest-centre partition, a stand-in for the method's
+  previous output.
+
+**Caveats (do not drop when reporting).**
+- One dataset, two transitions, selection only: NMI is not measured here.
+- In a real run the profile's t-1 labels are the method's own previous output. If those
+  degrade, the profile degrades with them; only a full run shows whether the loop holds.
+- The benchmark favours the profile. The generator redraws edges from current
+  memberships, so a node's neighbour-community mix directly reveals its new community.
+  On the high-school pilot (2026-12-16) the profile lost to random at 16%. The finding is
+  benchmark-specific until shown elsewhere.
+
+**Next.** A full 10-snapshot causal run with the profile scorer at μ = 0.16 on dataset 1,
+seed 101, paired with task 10 and task 180. The GPU backend currently supports only the
+eq14 and random scorers, so the profile needs a sparse GPU-safe path first.
+
+## 2026-12-23 (later) — Full causal community-profile pilot protocol
+
+**Archive check.** The run ID for task 10 in the 22 December matched baseline entry
+was transcribed incorrectly. Its manifest in `~/Downloads/round4_results.tar.gz`
+identifies `f6a45036bddd46c5b0d1d6da09187e09` (dataset 1, algorithm seed 101).
+The initial and final NMI are 0.997868 and 0.344050. Task 180 ends at 0.989983.
+The matched CSV is correct. All three diagnostic manifests record dirty worktrees;
+the cause of each dirty status cannot be established from the manifests alone.
+
+**Question.** Can the existing causal community profile maintain clustering quality
+over a full sequence when it uses its own past clustering predictions? The score
+bench used a nearest-centre partition at t−1. It does not test feedback from the
+factorisation's predictions. Prioritise testing this existing score before designing
+a new classifier. Keep selection as the primary research contribution, adaptive
+budget calibration as secondary, and runtime savings as a measured outcome.
+
+**Design.** Append `ours_causal_profile` (task 230) using all ten snapshots of
+Birth-30K dataset 1, algorithm seed 101. Use the task 10 method parameters, including
+elbow k, retained promoted landmarks, fresh centre distances, per-phase RNG, native
+k-means, float32, and μ = 0.16 fixed budget with mandatory arrivals in addition.
+Use `dygmf_causal` and `scorer: profile`. The score computes Jensen–Shannon divergence
+between neighbour-community profiles on aligned host sparse adjacency matrices.
+The partition used for both profiles is the method's own t−1 read-out. Ground truth
+is evaluation-only. On CuPy the profile uses no dense scoring adjacency or EWMA
+history. Existing NumPy runs retain their dense path by default; `profile_sparse`
+allows an explicit CPU comparison of the two implementations.
+
+**Decision rule, fixed before submission.** First check all ten snapshots, matching
+dataset hash and seeds, t0 NMI within 0.001 of task 10, `available_at = t`, matching
+selected slots and total updated rows for t1–t9 against task 10. Investigate any
+inconsistency before interpreting the comparison. Report NMI, ARI, NF1, mover recall,
+updated fraction and timings at every snapshot. For the main quality comparison
+average t1–t9 equally. Task 10 has mean NMI 0.537882 and task 180 has 0.995666
+over these transitions. The pilot is promising if it closes at least half that gap
+(mean NMI ≥ 0.766774) and at least half the final-snapshot gap (t9 NMI ≥ 0.667017).
+Call the quality near full updating if the mean and t9 NMI are each within 0.02
+of task 180. Report both thresholds even if they are missed. Inspect recall and
+coordinate agreement to distinguish a decline in ranking quality from drift after
+selection. These are exploratory decision thresholds for one previously inspected
+dataset and seed. The oracle reference applies only to the first two transitions.
+
+**Follow-up.** Stop after this one pilot to inspect results. A sustained gain warrants
+a fixed-protocol comparison on separate sequences, including causal Eq. 14 and
+random at equal budgets and a real graph. A weak result warrants investigating the
+profile's feedback and confidence before choosing features for a learned score.
+Synthetic training labels, if used later, must remain outside the deployment graphs.
+The school pilot already shows that strong planted-graph recall cannot establish
+real-graph performance. Calibrating the adaptive threshold on an initial window is
+a hypothesis to test. Hold tasks 210/220 and the full Stage B grid.

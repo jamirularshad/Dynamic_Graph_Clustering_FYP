@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import yaml
 
-from dgc.data.loaders import load_birthdeath
+from dgc.data.loaders import load_birthdeath, load_highschool
 from dgc.data.synthetic import ScheduledEvent, SyntheticConfig, generate
 from dgc.data.types import EvalAnnotations, GraphSnapshot
 from dgc.methods.base import OnlineClusterer
@@ -46,6 +46,13 @@ class BirthDeathConfig:
 
 
 @dataclass(frozen=True)
+class HighSchoolConfig:
+    """SocioPatterns 2013 high school contact list."""
+
+    path: str
+
+
+@dataclass(frozen=True)
 class RunConfig:
     """One experiment run: data, method, seeds, tracker and event-matching settings.
 
@@ -54,7 +61,7 @@ class RunConfig:
     """
 
     name: str
-    data: SyntheticConfig | BirthDeathConfig
+    data: SyntheticConfig | BirthDeathConfig | HighSchoolConfig
     method: str
     graph_seed: int
     algo_seed: int
@@ -79,6 +86,8 @@ def load_config(path: Path) -> RunConfig:
         raw["data"] = SyntheticConfig(**data)
     elif source == "birthdeath":
         raw["data"] = BirthDeathConfig(**data)
+    elif source == "highschool2013":
+        raw["data"] = HighSchoolConfig(**data)
     else:
         raise ValueError(f"unknown data source {source!r}")
     config = RunConfig(**raw)
@@ -99,6 +108,8 @@ def validate(config: RunConfig) -> None:
 def build_data(config: RunConfig) -> tuple[list[GraphSnapshot], EvalAnnotations]:
     if isinstance(config.data, SyntheticConfig):
         return generate(config.data, seed=config.graph_seed)
+    if isinstance(config.data, HighSchoolConfig):
+        return load_highschool(REPO_ROOT / config.data.path)
     return load_birthdeath(
         REPO_ROOT / config.data.path,
         config.data.n_communities,

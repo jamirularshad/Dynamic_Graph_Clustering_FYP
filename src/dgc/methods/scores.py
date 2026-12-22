@@ -7,6 +7,7 @@ updated by the caller only after the output for t has been produced.
 """
 
 import numpy as np
+from scipy.sparse import csr_matrix
 
 UNKNOWN = -1
 """Label for a neighbour that had no community at t-1 (new or reappearing node)."""
@@ -28,7 +29,10 @@ def ewma_update(history: np.ndarray, w_t: np.ndarray, gamma: float) -> np.ndarra
 
 
 def community_profile(
-    w_t: np.ndarray, w_prev: np.ndarray, prev_labels: np.ndarray, n_communities: int
+    w_t: np.ndarray | csr_matrix,
+    w_prev: np.ndarray | csr_matrix,
+    prev_labels: np.ndarray,
+    n_communities: int,
 ) -> np.ndarray:
     """Jensen-Shannon divergence (base 2) between each node's neighbour distribution
     over the t-1 communities, computed from its t-1 and its t neighbours.
@@ -43,8 +47,8 @@ def community_profile(
     return _jsd(_profile(w_t, onehot), _profile(w_prev, onehot))
 
 
-def _profile(w: np.ndarray, onehot: np.ndarray) -> np.ndarray:
-    counts = w @ onehot
+def _profile(w: np.ndarray | csr_matrix, onehot: np.ndarray) -> np.ndarray:
+    counts = np.asarray(w @ onehot)
     totals = counts.sum(axis=1)
     counts[totals == 0, -1] = 1.0
     return counts / counts.sum(axis=1, keepdims=True)

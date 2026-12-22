@@ -8,6 +8,37 @@ import pandas as pd
 from dgc.data.types import CommunityEvent, EvalAnnotations, GraphSnapshot, canonical_edges
 
 
+def load_highschool(path: Path) -> tuple[list[GraphSnapshot], EvalAnnotations]:
+    """SocioPatterns HighSchool2013 sensor contacts, one graph per observed local day.
+
+    Each record ends a 20-second interval. Raw IDs persist across absences.
+    The two class columns supply evaluation labels only.
+    """
+    contacts = pd.read_csv(path, sep=r"\s+", header=None, keep_default_na=False)
+    if contacts.shape[1] != 5 or contacts.isna().any().any() or (contacts == "").any().any():
+        raise ValueError("expected timestamp, two student IDs and two class labels")
+    contacts.columns = ["end", "u", "v", "class_u", "class_v"]
+    for column in ("end", "u", "v"):
+        if not pd.api.types.is_integer_dtype(contacts[column]):
+            raise ValueError(f"expected integer values for {column}")
+    times = pd.to_datetime(contacts["end"], unit="s", utc=True)
+    days = times.dt.tz_convert("Europe/Paris").dt.normalize()
+    classes: dict[int, str] = {}
+    for node, label in (("u", "class_u"), ("v", "class_v")):
+        pairs = contacts[[node, label]].drop_duplicates()
+        for student, name in pairs.itertuples(index=False, name=None):
+            if classes.setdefault(student, name) != name:
+                raise ValueError(f"conflicting classes for student {student}")
+    class_ids = {name: i for i, name in enumerate(sorted(set(classes.values())))}
+    snapshots, labels = [], {}
+    for t, (_, day) in enumerate(contacts.groupby(days, sort=True)):
+        nodes = frozenset(day["u"]) | frozenset(day["v"])
+        edges = canonical_edges(day[["u", "v"]].itertuples(index=False, name=None), nodes)
+        snapshots.append(GraphSnapshot(t, nodes, edges))
+        labels[t] = {n: class_ids[classes[n]] for n in nodes}
+    return snapshots, EvalAnnotations(labels)
+
+
 def read_timeline(path: Path) -> dict[str, dict[int, int]]:
     """Parse a Green-benchmark timeline: dynamic community -> {snapshot: line in .comm}.
 

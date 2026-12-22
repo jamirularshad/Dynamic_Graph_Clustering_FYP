@@ -24,7 +24,14 @@ from dgc.metrics import partition as pm
 from dgc.metrics.accounting import step_accounting
 from dgc.metrics.events import match_events
 from dgc.runner import checkpoint as ckpt
-from dgc.runner.config import RunConfig, build_data, build_method, load_config, validate
+from dgc.runner.config import (
+    HighSchoolConfig,
+    RunConfig,
+    build_data,
+    build_method,
+    load_config,
+    validate,
+)
 from dgc.runner.manifest import build_manifest, dataset_hash
 from dgc.tracking.tracker import Tracker
 
@@ -49,6 +56,7 @@ def run_sequence(
     checkpoint_every: int = 0,
     resume: ckpt.Checkpoint | None = None,
     stop_after: int | None = None,
+    progress: bool = False,
 ) -> SequenceOutput:
     """Process snapshots online and evaluate each step against `annotations`.
 
@@ -70,10 +78,14 @@ def run_sequence(
             events=list(resume.events),
         )
 
+    start = time.perf_counter()
     for snap in OnlineStream(snapshots):
         if resume is not None and snap.t <= resume.t:
             continue
-        _record(out, tracker, snap, prev, method.step(snap), annotations, available_at=snap.t)
+        result = method.step(snap)
+        if progress:
+            _progress(snap, result, annotations, start)
+        _record(out, tracker, snap, prev, result, annotations, available_at=snap.t)
         prev = snap
 
         is_last = snap.t == snapshots[-1].t or snap.t == stop_after
@@ -250,7 +262,10 @@ def summarise(config: RunConfig, out: SequenceOutput, annotations: EvalAnnotatio
     return {
         "snapshot_means": {c: _mean(out.rows, c) for c in metrics},
         "update_fraction_mean": _mean(out.rows, "update_fraction"),
-        "events": [asdict(s) for s in scores],
+        # The school supplies class labels but no annotated social events.
+        "events": None
+        if isinstance(config.data, HighSchoolConfig)
+        else [asdict(s) for s in scores],
         "complex_events": sum(e.kind == "complex" for e in out.events),
     }
 
@@ -313,6 +328,7 @@ def run(
             on_checkpoint=lambda c: ckpt.save(run_dir / "checkpoint.pkl", c),
             checkpoint_every=config.checkpoint_every,
             resume=ckpt.load(resume_path) if resume_path else None,
+            progress=progress,
         )
 
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))

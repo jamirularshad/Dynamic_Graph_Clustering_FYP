@@ -19,7 +19,7 @@ def run_row(run_dir: Path) -> dict:
     frame = pd.read_csv(run_dir / "per_snapshot.csv")
     later = frame[frame["t"] >= 1]
     times = [c for c in frame if c.startswith("time_")]
-    events = [e for e in summary["events"] if e["kind"] != "continuation" and e["planted"]]
+    events = [e for e in summary["events"] or [] if e["kind"] != "continuation" and e["planted"]]
     f1s = [e["f1"] for e in events if e["f1"] is not None]
     delays = [e["mean_operational_delay"] for e in events]
     delays = [d for d in delays if d is not None]

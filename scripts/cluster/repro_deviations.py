@@ -101,6 +101,9 @@ PILOTS = {
     "ours_pmi_shift": OURS | {"eq14_mode": "pmi"},
 }
 VARIANTS |= PILOTS
+# Full-sequence causal pilot. Appended after the three-output diagnostics.
+CAUSAL_VARIANTS = {"ours_causal_profile": OURS | {"scorer": "profile"}}
+VARIANTS |= CAUSAL_VARIANTS
 
 
 def tasks() -> list[tuple[int, int, str]]:
@@ -120,7 +123,7 @@ def stage_b() -> list[int]:
 def config_for(data_seed: int, algo_seed: int, variant: str) -> dict:
     return {
         "name": f"repro_bd30k/{variant}",
-        "method": "dygmf_lookahead",
+        "method": "dygmf_causal" if variant in CAUSAL_VARIANTS else "dygmf_lookahead",
         "graph_seed": data_seed,
         "algo_seed": algo_seed,
         "tracker_threshold": 0.3,
@@ -158,7 +161,7 @@ def main() -> None:
     if args.list or args.task is None:
         for v in VARIANTS:
             first = all_tasks.index((DATA_SEEDS[0], ALGO_SEEDS[0], v))
-            suffix = " (3 outputs)" if v in PILOTS else ""
+            suffix = " (3 outputs)" if v in PILOTS else " (causal)" if v in CAUSAL_VARIANTS else ""
             print(f"{first:3d}  {v:36s} {describe(v)}{suffix}")
         print(
             f"{len(VARIANTS)} variants x {len(DATA_SEEDS)} datasets x {len(ALGO_SEEDS)} "

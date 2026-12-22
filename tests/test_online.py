@@ -17,6 +17,9 @@ METHODS = {
     "louvain": lambda: LouvainBaseline(seed=3),
     "dygmf_causal_eq14": lambda: CausalDyGMF(DyGMFConfig(**DYGMF, scorer="eq14"), seed=3),
     "dygmf_causal_combined": lambda: CausalDyGMF(DyGMFConfig(**DYGMF, scorer="combined"), seed=3),
+    "dygmf_causal_sparse_profile": lambda: CausalDyGMF(
+        DyGMFConfig(**DYGMF, scorer="profile", profile_sparse=True), seed=3
+    ),
     "dygmf_median_mad": lambda: CausalDyGMF(
         DyGMFConfig(**DYGMF, scorer="profile", budget="median_mad"), seed=3
     ),

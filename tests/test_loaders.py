@@ -1,4 +1,39 @@
-from dgc.data.loaders import load_birthdeath, read_timeline
+import gzip
+
+import pytest
+
+from dgc.data.loaders import load_birthdeath, load_highschool, read_timeline
+from dgc.runner.config import build_data, load_config
+
+
+def test_highschool_daily_contacts(tmp_path):
+    # 22:59:40 and 23:00 UTC in December straddle local midnight in Marseille.
+    path = tmp_path / "contacts.csv.gz"
+    with gzip.open(path, "wt") as stream:
+        stream.write("82800 42 53 B C\n82780 10 42 A B\n82760 42 10 B A\n")
+    config = tmp_path / "school.yaml"
+    config.write_text(
+        f"name: school\ndata: {{source: highschool2013, path: {path}}}\n"
+        "method: dygmf_causal\ngraph_seed: 0\nalgo_seed: 1\ntracker_threshold: 0.3\n"
+        "event_tolerance: 1\nevent_min_overlap: 0.5\n"
+    )
+    graphs, ann = build_data(load_config(config))
+    assert [s.t for s in graphs] == [0, 1]
+    assert graphs[0].nodes == {10, 42} and graphs[0].edges == {(10, 42)}
+    assert graphs[1].nodes == {42, 53} and graphs[1].edges == {(42, 53)}
+    assert ann.labels == {0: {10: 0, 42: 1}, 1: {42: 1, 53: 2}}
+    assert not ann.events
+    with gzip.open(path, "wt") as stream:
+        stream.write("82780 10 42 A A\n82800 42 53 A A\n")
+    other, changed = load_highschool(path)
+    assert other == graphs and changed.labels != ann.labels
+
+
+def test_highschool_rejects_conflicting_class_for_same_id(tmp_path):
+    path = tmp_path / "contacts.csv"
+    path.write_text("100 10 20 A B\n120 30 10 B C\n")
+    with pytest.raises(ValueError, match="conflicting classes"):
+        load_highschool(path)
 
 
 def write_benchmark(tmp_path):

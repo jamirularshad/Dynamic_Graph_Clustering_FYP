@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from scipy import sparse
 from scipy.optimize import linear_sum_assignment
 from sklearn.cluster import kmeans_plusplus
 
@@ -118,6 +119,9 @@ class DyGMFConfig:
     # Round 4 diagnostics. The PMI variant changes only the centre-relative term.
     eq14_mode: str = "original"
     landmark_init: str = "random"
+    # Host sparse adjacency for the profile scorer. None selects it on CuPy and
+    # retains the existing dense NumPy path. True enables CPU parity tests.
+    profile_sparse: bool | None = None
 
     def __post_init__(self) -> None:
         if self.scorer not in SCORERS:
@@ -144,8 +148,10 @@ class DyGMFConfig:
                 raise ValueError(f"unknown {name} {getattr(self, name)!r}; known: {list(allowed)}")
         if self.eq14_mode != "original" and self.scorer != "eq14":
             raise ValueError("eq14_mode requires the eq14 scorer")
-        if self.backend == "cupy" and self.scorer not in ("eq14", "random"):
-            raise ValueError("backend cupy supports only the eq14 and random scorers")
+        if self.backend == "cupy" and self.scorer not in ("eq14", "random", "profile"):
+            raise ValueError("backend cupy supports only the eq14, random and profile scorers")
+        if self.backend == "cupy" and self.scorer == "profile" and self.profile_sparse is False:
+            raise ValueError("backend cupy requires sparse profile scoring")
 
 
 @dataclass
@@ -177,6 +183,12 @@ class _Frame:
     def aligned_adj(self, target: np.ndarray) -> Any:
         """The adjacency re-indexed onto `target` nodes (absent nodes get zero rows and
         columns): equal to `reindex(self.adj, self.nodes, target)`."""
+        u, v = self._aligned_edges(target)
+        xp = bk.get_xp(self.backend)
+        return dense_adjacency(u, v, len(target), xp, self.dtype)
+
+    def _aligned_edges(self, target: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Host edge positions on the sorted target node index."""
         pos = np.searchsorted(target, self.nodes)
         inside = pos < len(target)
         present = np.zeros(len(self.nodes), dtype=bool)
@@ -184,8 +196,23 @@ class _Frame:
         where = np.where(present, pos, -1)
         uu, vv = where[self.u], where[self.v]
         keep = (uu >= 0) & (vv >= 0)
-        xp = bk.get_xp(self.backend)
-        return dense_adjacency(uu[keep], vv[keep], len(target), xp, self.dtype)
+        return uu[keep], vv[keep]
+
+    def sparse_aligned_adj(self, target: np.ndarray) -> sparse.csr_matrix:
+        """The same 0/1 adjacency in CSR format, entirely on the host."""
+        u, v = self._aligned_edges(target)
+        rows, cols = np.concatenate((u, v)), np.concatenate((v, u))
+        adj = sparse.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(len(target),) * 2)
+        adj.data.fill(1.0)  # keep the dense path's binary semantics for duplicate edges
+        return adj
+
+
+def sparse_profile_scores(prev: _Frame, cur: _Frame, labels: dict[int, int], k: int) -> np.ndarray:
+    """Community profiles on aligned host CSR matrices using the supplied past partition."""
+    known = np.array([labels.get(int(x), sc.UNKNOWN) for x in cur.nodes], dtype=int)
+    return sc.community_profile(
+        cur.sparse_aligned_adj(cur.nodes), prev.sparse_aligned_adj(cur.nodes), known, k
+    )
 
 
 # ---- pure helpers ---------------------------------------------------------------
@@ -548,7 +575,12 @@ class DyGMFCore:
 
     def _uses_history(self) -> bool:
         """The EWMA history feeds only the causal scorers that read it."""
-        return self.cfg.scorer not in ("eq14", "random")
+        return self.cfg.scorer not in ("eq14", "random") and not self._uses_sparse_profile()
+
+    def _uses_sparse_profile(self) -> bool:
+        return self.cfg.scorer == "profile" and (
+            self.cfg.profile_sparse is True or self.cfg.backend == "cupy"
+        )
 
     def _frame(self, snapshot: GraphSnapshot, prev: _Frame | None) -> _Frame:
         """Matrices, k_t, centres and landmarks for a snapshot (cached for lookahead)."""
@@ -708,6 +740,8 @@ class DyGMFCore:
                 self.ahead = self._frame(nxt, frame)
             ahead = self.ahead if nxt is not None else None
             return frame_scores(prev, frame, ahead, self.cfg.eq14_mode, self.lean)
+        if self._uses_sparse_profile():
+            return sparse_profile_scores(prev, frame, self.labels, prev.k)
         w_t, w_prev = frame.adj, prev.aligned_adj(nodes)
         if name == "random":
             return self._rng(frame.t, "score").random(len(nodes))

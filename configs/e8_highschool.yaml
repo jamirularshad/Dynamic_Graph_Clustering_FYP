@@ -1,0 +1,21 @@
+name: e8_highschool
+method: dygmf_causal
+graph_seed: 0  # one observed sequence
+algo_seed: 101
+tracker_threshold: 0.3
+event_tolerance: 1
+event_min_overlap: 0.5
+method_params:
+  k_mode: elbow
+  k_min: 2
+  k_max: 20
+  r: 20
+  n_iter: 100
+  scorer: profile
+  budget: fixed
+  mu: 0.16
+  promoted_landmarks: keep
+  centre_distances: fresh
+data:
+  source: highschool2013
+  path: data/sociopatterns/HighSchool2013_proximity_net.csv.gz

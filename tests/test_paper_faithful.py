@@ -191,7 +191,10 @@ def test_invalid_switch_values_are_rejected():
         with pytest.raises(ValueError):
             D.DyGMFConfig(**bad)
     with pytest.raises(ValueError):
-        D.DyGMFConfig(backend="cupy", scorer="profile")
+        D.DyGMFConfig(backend="cupy", scorer="combined")
+    with pytest.raises(ValueError):
+        D.DyGMFConfig(backend="cupy", scorer="profile", profile_sparse=False)
+    assert D.DyGMFConfig(backend="cupy", scorer="profile").scorer == "profile"
 
 
 # ---- fixes after the external review (2026-12-14) -------------------------------

@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from dgc.data.synthetic import SyntheticConfig, generate
+from dgc.data.synthetic import ScheduledEvent, SyntheticConfig, generate
 from dgc.data.types import EvalAnnotations, GraphSnapshot
 from dgc.methods import dygmf as d
 from dgc.methods.lookahead import LookaheadAdapter
@@ -117,3 +117,71 @@ def test_score_diagnostic_sparse_profile_matches_dense_scorer():
     known = np.array([labels.get(int(x), sc.UNKNOWN) for x in cur.nodes])
     dense = sc.community_profile(cur.adj, prev.aligned_adj(cur.nodes), known, prev.k)
     assert np.allclose(sdg.profile_scores(prev, cur, labels, prev.k), dense)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+def test_sparse_profile_run_matches_dense_without_history(dtype, monkeypatch):
+    # Exercise membership changes, births and deaths with the GPU's arithmetic
+    # settings on the CPU. Dense scoring remains the reference implementation.
+    data = replace(DATA, events=[ScheduledEvent(1, "birth"), ScheduledEvent(2, "death")])
+    snaps, _ = generate(data, 1)
+    cfg = d.DyGMFConfig(
+        scorer="profile",
+        r=8,
+        k_max=8,
+        n_iter=4,
+        dtype=dtype,
+        kmeans_impl="native",
+        lean_memory=True,
+        promoted_landmarks="keep",
+    )
+    dense = d.CausalDyGMF(cfg, seed=101)
+    sparse = d.CausalDyGMF(replace(cfg, profile_sparse=True), seed=101)
+    expected = []
+    for snap in snaps:
+        result = dense.step(snap)
+        expected.append((result, dense.core.last_scores.copy()))
+
+    def unexpected_dense(*args):
+        pytest.fail("sparse profile materialised a dense scoring adjacency")
+
+    monkeypatch.setattr(d._Frame, "adj", property(unexpected_dense))
+    monkeypatch.setattr(d._Frame, "aligned_adj", unexpected_dense)
+    for snap, (ref, scores) in zip(snaps, expected, strict=True):
+        result = sparse.step(snap)
+        assert np.array_equal(scores, sparse.core.last_scores)
+        assert result.selected == ref.selected
+        assert result.updated_nodes == ref.updated_nodes
+        assert result.labels == ref.labels
+        assert sparse.core.history is None
+        assert sparse.core.ahead is None
+
+
+def test_sparse_profile_alignment_with_unknown_and_isolated_nodes():
+    from dgc.methods import scores as sc
+
+    prev = d._Frame(0, np.array([1, 3, 4, 8]), np.array([0, 1]), np.array([1, 2]), None)
+    cur = d._Frame(1, np.array([1, 2, 4, 8]), np.array([0, 1]), np.array([1, 2]), None)
+    labels = {1: 0, 3: 1, 4: 1, 8: 0}
+    known = np.array([0, sc.UNKNOWN, 1, 0])
+    dense = sc.community_profile(cur.adj, prev.aligned_adj(cur.nodes), known, 2)
+    assert np.array_equal(d.sparse_profile_scores(prev, cur, labels, 2), dense)
+
+
+def test_causal_profile_task_is_appended_and_uses_full_sequence():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).parents[1] / "scripts" / "cluster"))
+    import repro_deviations as rd
+
+    tasks = rd.tasks()
+    assert tasks[10] == (1, 101, "ours")
+    assert tasks[180] == (1, 101, "ours_mu1")
+    assert tasks[220] == (1, 101, "ours_pmi_shift")
+    assert tasks[230] == (1, 101, "ours_causal_profile")
+    config = rd.config_for(*tasks[230])
+    assert config["method"] == "dygmf_causal"
+    assert "lookahead_outputs" not in config
+    assert config["method_params"] == rd.OURS | {"scorer": "profile"}
+    assert 230 not in rd.stage_b()

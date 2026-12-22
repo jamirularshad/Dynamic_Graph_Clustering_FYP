@@ -75,3 +75,22 @@ Task 200 follows full-update controls 180 and 190. For an active chain using
 Tasks 210 and 220 are available separately after reviewing the oracle result.
 For a longer pilot, set `lookahead_outputs` in a separate YAML run config or omit
 it to evaluate the full sequence.
+
+## Full causal profile pilot (23 December)
+
+Task 230 uses the existing corrected factorisation at μ = 0.16 for all ten snapshots
+of dataset 1, algorithm seed 101. The causal scorer uses the method's own previous
+predicted partition and sparse host adjacency. It produces each output at its own
+snapshot time. Compare with tasks 10 and 180 using the protocol in `docs/design_log.md`.
+The causal runner prints per-snapshot progress and saves a final checkpoint; allow
+disk space for the last dense PMI matrix as well as the result files.
+
+Once the approved commit is on TC1 and the queue is clear, submit a single array task
+(the `--array` option overrides the range in the batch script).
+
+```bash
+mkdir -p logs
+sbatch --array=230 scripts/cluster/repro_array.sbatch
+```
+
+Leave Stage B and tasks 210/220 on hold pending this pilot.

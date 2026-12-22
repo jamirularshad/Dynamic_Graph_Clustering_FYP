@@ -13,38 +13,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from repro_deviations import OURS
-from scipy import sparse
 from scipy.stats import spearmanr
 from sklearn.metrics import average_precision_score
 
 from dgc.data.loaders import load_birthdeath
-from dgc.methods import scores as sc
 from dgc.methods.backend import sqdist, to_host
 from dgc.methods.dygmf import DyGMFConfig, DyGMFCore, frame_scores
-
-
-def sparse_adj(frame, target: np.ndarray) -> sparse.csr_matrix:
-    """Sparse 0/1 adjacency of `frame` on the `target` nodes (absent nodes dropped)."""
-    pos = np.searchsorted(target, frame.nodes)
-    inside = pos < len(target)
-    present = np.zeros(len(frame.nodes), dtype=bool)
-    present[inside] = target[pos[inside]] == frame.nodes[inside]
-    where = np.where(present, pos, -1)
-    uu, vv = where[frame.u], where[frame.v]
-    keep = (uu >= 0) & (vv >= 0)
-    rows = np.concatenate((uu[keep], vv[keep]))
-    cols = np.concatenate((vv[keep], uu[keep]))
-    n = len(target)
-    adj = sparse.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
-    return (adj > 0).astype(float)
-
-
-def profile_scores(prev, cur, labels: dict, k: int) -> np.ndarray:
-    """Causal community profile (`scores.community_profile`) on sparse matrices."""
-    prev_labels = np.array([labels.get(int(x), sc.UNKNOWN) for x in cur.nodes])
-    return sc.community_profile(
-        sparse_adj(cur, cur.nodes), sparse_adj(prev, cur.nodes), prev_labels, k
-    )
+from dgc.methods.dygmf import sparse_profile_scores as profile_scores
 
 
 def centre_labels(frame, lean: bool) -> dict:
