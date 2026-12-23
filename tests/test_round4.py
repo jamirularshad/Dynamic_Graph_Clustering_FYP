@@ -187,6 +187,32 @@ def test_causal_profile_task_is_appended_and_uses_full_sequence():
     assert 230 not in rd.stage_b()
 
 
+def test_birth30k_confirmation_order_matches_fixed_protocol():
+    import sys
+    from pathlib import Path
+
+    cluster = Path(__file__).parents[1] / "scripts" / "cluster"
+    sys.path.insert(0, str(cluster))
+    import repro_deviations as rd
+
+    order = list(map(int, (cluster / "bd30k_confirmation_order.txt").read_text().split()))
+    assert order == [232, 242, 252, 182, 234, 244, 254, 184, 236, 246, 256, 186, 238, 248, 258, 188]
+    variants = ("ours_causal_profile", "ours_causal_eq14", "ours_causal_random", "ours_mu1")
+    expected = [(data, 101, variant) for data in (2, 3, 4, 5) for variant in variants]
+    assert [rd.tasks()[i] for i in order] == expected
+    for data, algo, variant in expected:
+        config = rd.config_for(data, algo, variant)
+        assert "lookahead_outputs" not in config
+        if variant == "ours_mu1":
+            assert config["method"] == "dygmf_lookahead"
+            assert config["method_params"] == rd.OURS | {"mu": 1.0}
+        else:
+            assert config["method"] == "dygmf_causal"
+            assert config["method_params"] == rd.OURS | {
+                "scorer": variant.removeprefix("ours_causal_")
+            }
+
+
 def test_score_bench_profile_ignores_reference_and_future(monkeypatch):
     """Audit the actual diagnostic: capture profile scores before evaluation."""
     import sys

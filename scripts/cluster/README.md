@@ -113,3 +113,22 @@ the historical `seed1.csv` intact. Run after inspecting the full pilot if needed
 ```bash
 sbatch scripts/cluster/score_diagnostic.sbatch --audit 1
 ```
+
+## Birth-30K confirmation (datasets 2–5)
+
+The 23 December design-log protocol fixes 16 complete runs: causal profile,
+causal Eq. 14, causal random and full updating on each of datasets 2–5 at
+algorithm seed 101. The first three use μ = 0.16, the full reference μ = 1.
+Review the task 230 manifest and audit, then complete the score-only job.
+After approval and publication, with an empty GPU job queue and the approved
+commit checked out on TC1, start the single confirmation chain:
+
+```bash
+mkdir -p logs
+sbatch scripts/cluster/repro_chain.sbatch scripts/cluster/bd30k_confirmation_order.txt
+```
+
+Check `logs/chain/done`, `logs/chain/failed` and the job queue. Keep the separate
+confirmation list fixed. The chain uses both submission slots; avoid running
+another job alongside it. Hold tasks 210/220 and Stage B. Preserve each run's
+manifest, CSV and predictions for the CPU audit.

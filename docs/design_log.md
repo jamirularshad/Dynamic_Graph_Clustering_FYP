@@ -999,3 +999,403 @@ be labelled accordingly.
 on CPU. `score_diagnostic.py --audit` independently checks the original profile
 score vector and adds the degree and shuffled-partition controls on a rerun of
 the score test bench. No additional 30K audit results have been obtained yet.
+
+## 2026-12-23 — Task 230 result: the causal profile holds NMI near full updating at 16%
+
+**Run.** Task 230 (`ours_causal_profile`), run `8d5b4fdfd43249e48be86f00434d5b9a`, Birth-30K
+dataset 1, algorithm seed 101, ten snapshots. [Per-snapshot rows](../reports/bd30k_causal_profile_seed1.csv),
+transcribed from the TC1 terminal; the manifest and the audit output are still to be copied.
+
+**Consistency checks (protocol of 23 Dec).** Ten snapshots; t0 NMI 0.997868, identical to
+task 10; `available_at = t` at every step; selected slots (4,726 … 4,059) and updated rows
+(4,726, 4,812, 4,824, 4,753, 4,785, 4,674, 4,604, 4,553, 4,492) identical to task 10 at
+every transition. The dataset hash is not yet checked (manifest not copied).
+
+| Mean NMI, t1–t9 | NMI at t9 | Mover recall, t1–t9 |
+| --- | --- | --- |
+| Task 10, Eq. 14 lookahead: 0.537882 | 0.344050 | 0.19–0.25 |
+| **Task 230, causal profile: 0.990851** | **0.988214** | **0.9986–1.0000** |
+| Task 180, full update: 0.995666 | 0.989983 | (all updated) |
+
+**Against the pre-registered rule.** Promising (mean ≥ 0.766774 and t9 ≥ 0.667017): met.
+Near full updating (each within 0.02 of task 180): met, gaps 0.0048 (mean) and 0.0018 (t9).
+At most 5 movers were missed at any transition. The profile's t−1 labels here are the
+method's own predictions, so the feedback loop held for nine transitions.
+
+**Other observations.**
+- Raw landmark coordinate cosine is 0.28–0.50 (0.36–0.61 after column matching), far lower
+  than task 10's, yet NMI stays near 0.99. With correct selection, landmark axis drift does
+  not damage the read-out over ten snapshots on this sequence; H2 is not needed to explain
+  the collapse.
+- Scoring takes 0.6–0.7 s per snapshot (Eq. 14: about 4.6 min), but the summed phase times
+  are about the same as task 10's (93.8 vs 89.5 min): landmark and clustering phases
+  dominate. No runtime claim follows from this run.
+
+**Scope.** One dataset and seed, already inspected; selection on a benchmark whose
+generator redraws edges from current memberships, which favours neighbour-profile scores.
+The follow-up in the protocol applies: a fixed-protocol comparison on separate sequences
+(datasets 2–5) with causal Eq. 14 and random at equal budgets, plus a real graph with genuine
+membership change.
+
+## 2026-12-23 — Draft fixed protocol for Birth-30K confirmation on datasets 2–5
+
+**Status.** Protocol drafted before examining the profile score-bench outputs or
+full causal runs on datasets 2–5. Requires Arshad's approval before publication
+or job submission. This follows the completed dataset 1 development pilot and its
+reliability audit protocol. The configuration and all decision rules below are
+to be fixed before the confirmation starts.
+
+**Development evidence.** Recalculation from `reports/bd30k_causal_profile_seed1.csv`
+and the archived task 10 CSV gives mean transition NMI 0.990851 versus 0.537882,
+final NMI 0.988214 versus 0.344050, and identical 42,223 recomputed embedding rows
+over t1–t9. The profile selected 32,739 of 32,755 observed movers across those
+transitions. The full-update reference has mean transition NMI 0.995666 and final
+NMI 0.989983. The task 230 manifest and independent raw-data audit are still pending.
+
+### Research question and scope
+
+Can the causal community profile preserve clustering quality at the published
+16% selected-node budget on several independently generated Birth-30K sequences,
+and improve on other label-free causal selectors using the same factorisation?
+Can it retain most of the quality of full updating? Dataset 1 is development data.
+Use **all of dataset seeds 2, 3, 4 and 5**, with algorithm seed **101**. The earlier
+lookahead baselines on these graphs have been inspected. They are held out from
+the development of the full causal-profile pilot. They come from the same
+generator and cannot establish generalisation to a different graph family.
+
+### Runs and pairing
+
+Use all ten snapshots, t0–t9, with the same graph files, active-node handling,
+elbow k, corrected factorisation settings and optimiser as task 230. Freeze
+`OURS` from `scripts/cluster/repro_deviations.py`, including r = 80, PMI window 2,
+landmark fraction 0.5, λ = 0.2, β = 20, s = 50, 100 iterations, fresh centre
+distances, retained promoted landmarks, random landmark initialisation, native
+k-means, float32 and CuPy lean memory. Use per-phase RNG and the same algorithm
+seed within each graph. Fixed μ = 0.16 for all three causal selectors, with
+mandatory arrivals and returns in addition. Use each method's previous outputs
+as its state. The profile uses only its own preceding predicted partition and
+the two observed graphs. Reference labels are evaluation-only.
+
+| Dataset | Archived lookahead Eq. 14 | Causal profile | Causal Eq. 14 | Causal random | Full update |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 | 12 | 232 | 242 | 252 | 182 |
+| 3 | 14 | 234 | 244 | 254 | 184 |
+| 4 | 16 | 236 | 246 | 256 | 186 |
+| 5 | 18 | 238 | 248 | 258 | 188 |
+
+- Profile (existing `ours_causal_profile`) is the primary method.
+- Append `ours_causal_eq14` with `OURS` parameters and the causal runner. Its
+  Eq. 14 score uses only t−1 and t. Append `ours_causal_random` with `OURS` and
+  `scorer: random`, also with the causal runner. The proposed task IDs above
+  assume these two variants are appended in that order at positions 24 and 25.
+  Verify task IDs and resolved configurations before submission. Earlier task
+  IDs and method defaults must remain intact.
+- `ours_mu1` is the existing full-update quality reference, with μ = 1 and the
+  lookahead runner, as in the development pilot. Every active node must actually
+  be updated. With all nodes selected, the ranking cannot affect the choice of
+  updated rows. Its output availability and timings are recorded as lookahead.
+- Use the archived corrected lookahead Eq. 14 results as a historical paired
+  comparison, conditional on dataset and configuration checks below. These runs
+  record earlier commits and dirty worktrees. The new causal comparisons use a
+  single code revision and are the primary comparisons. A fresh lookahead rerun
+  is needed if the archived comparison cannot be verified or if a same-revision
+  lookahead comparison is needed for a stronger claim.
+
+This is 16 new full runs, about 28–40 GPU-hours at the earlier 1¾–2½ hours per run,
+plus the score-only checks, audits and queue time. One algorithm seed per graph
+is the fixed confirmation design. Do not choose between seeds after viewing
+results. Algorithm seed 102 is a possible separately specified robustness check
+if time permits, using all four graphs and all policies. The graph sequence is
+the statistical unit for the main analysis.
+
+### Integrity and reliability checks
+
+1. Obtain the task 230 manifest and independent CPU audit before interpreting
+   the pilot as a verified paired result. The dataset hash must match the
+   archived task 10 manifest; its method settings and seed must match the
+   protocol. Independently recompute NMI, mover counts, selected hits and
+   simpler control scores. Resolve overlapping reference memberships, dataset
+   mismatches or unexplained ranking discrepancies before using affected
+   evidence in a confirmation claim.
+2. Record the exact new commit, tracked worktree status, dependency versions,
+   dataset hash, GPU, dtype, seed and resolved method parameters for each run.
+   Keep algorithm source and experiment configurations fixed across the new
+   runs. Untracked logs may cause `code_dirty: true`; preserve the status output
+   and investigate tracked changes. Match the archived dataset hashes below.
+3. Check exactly ten finite NMI rows in time order. All three causal methods
+   must have `available_at = t`, identical t0 settings, and t0 NMI within 0.001
+   of the corresponding archived lookahead baseline and the new full reference.
+   Check that their active nodes, mandatory rows, selected slots and total
+   updated rows agree at every transition. Each policy starts with all nodes
+   updated. The full reference must update every active node at every snapshot.
+   Record deviations and investigate them. A comparison at different realised
+   work cannot support the equal-budget conclusion.
+4. For each new profile run, run `audit_profile.py` on its saved predictions and
+   raw data. Require matching raw timeline and labelled mover counts, dataset
+   hash, recomputed NMI and profile hits. Record differences attributable to
+   numerical ties explicitly. Preserve the audit CSV and the underlying run
+   artefacts. The audit must include the lowest-degree, highest-degree, absolute
+   degree-change, random and shuffled-past-partition controls. The profile's
+   nearest-centre score-only results on t1–t2 are supplementary diagnostics.
+   Where those jobs have already been submitted without `--audit`, retain their
+   output and use the independent CPU audit of the full runs for these controls.
+5. Record the presence of labelled isolated nodes and the existing loader's
+   reference-derived active-node/remapping choices. If stronger online claims
+   depend on an edge-only input, test that sensitivity separately on dataset 2,
+   fixed in advance, using the same policies and raw edge-endpoint node sets.
+   Reference labels would be joined only for evaluation on observed nodes.
+   Keep this distinct from the matched benchmark confirmation.
+
+The archived lookahead seed-101 runs have these dataset identities (source:
+`~/Downloads/round4_results.tar.gz`, original manifests).
+
+| Dataset | SHA-256 dataset hash |
+| --- | --- |
+| 2 | `6314af7fb07294b1a308191e585f7523c8ab8c61d0ae11910e2313f6c2a00f2d` |
+| 3 | `e242dd2257f321cad9c49f3ad2ba536ffe3626f84652309c5fb7d19bed480b7f` |
+| 4 | `2d3271409da996fd3bdbed029df33143c2208b440ddfe836370e52363fd530fb` |
+| 5 | `12ab467cc07755b56dab35ce01de2395297a5866c75cf1363a58a1900edd36eb` |
+
+### Outcomes and decision rules
+
+For each run compute mean NMI over t1–t9, weighting transitions equally, and NMI
+at t9. Report t0 separately. The primary effect is the paired difference in mean
+transition NMI between the profile and each of causal Eq. 14 and causal random
+on each of the four graphs. Also report ARI, NF1, mover precision and recall,
+average precision from the independent score audit, missed-budget and missed-
+ranking counts, updated rows (including mandatory), updated fraction, and output
+availability. Show each graph's results and the mean and range of the four paired
+effects. Nine transitions on the same graph are correlated. With four graph
+seeds, report descriptive consistency and effect size, without a claim of
+statistical significance or a population-level confidence guarantee.
+
+- **Primary selection improvement.** Require the profile's mean transition NMI
+  to exceed both causal controls on each of the four graphs, and the average of
+  the four paired differences to be at least +0.02 NMI against each control.
+  Report the actual paired differences and any failure of this criterion.
+- **Near full updating.** On each graph, mean transition NMI and t9 NMI must
+  each be at least the corresponding full-update value minus 0.02. Report
+  how many of the four graphs meet both criteria, the largest quality loss,
+  and the actual work reduction versus full updating. Describe the result as
+  consistently near full updating only if all four graphs meet both criteria.
+- **Earlier lookahead gap.** Where the archived pairing is verified, compute
+  the fraction of the historical gap between Eq. 14 and full updating closed
+  by the profile, for the mean and final NMI separately. Apply the development
+  pilot's half-gap threshold to both quantities on each graph with a positive
+  gap. A non-positive full-minus-baseline gap gives no defined fraction.
+- **Selection mechanism.** Report mover recall and AP for the profile and the
+  simpler audit controls for each graph. Average over transitions with known
+  movers, then over the four graphs. Treat a control scoring at least the profile
+  minus 0.05 on either averaged recall or AP as reason for further investigation of the
+  degree or generator confound. The full causal control runs establish the
+  clustering effect; the score-only controls test its possible mechanism.
+  Compare the scores even if the NMI threshold is missed. Any improved selector
+  motivated by these results requires a new development and evaluation split.
+- **Computation.** Report actual recomputed-row counts and summed phase times.
+  Where available, record matched end-to-end run times on the same GPU as a
+  secondary descriptive result. Lookahead frame precomputation shifts some
+  landmark work into its scoring timer, so its individual score timing is not
+  a like-for-like cost measure. A causal output becomes available at t; the
+  lookahead output may wait for t+1. No speedup claim is specified by this
+  confirmation protocol.
+
+### Execution and stopping
+
+Prepare and test the two new causal variants and a separate 16-task order file
+before submission. Plan to run profile, causal Eq. 14, random, full update for
+dataset 2, then the same four policies for datasets 3, 4 and 5. Use the existing
+single self-chaining runner once the score-only job is finished and its two
+submission slots are available. Do not use score-bench outcomes to select which
+of the four datasets receive full runs. Keep the method and budget fixed.
+Record any failed or incomplete run with its cause. Retry technical failures
+under the same scientific configuration and preserve all successful runs.
+If a scientific configuration change becomes necessary, record the revised
+protocol and treat the affected results as development evidence. Report any
+incomplete matrix transparently if the time budget is exhausted. Stop after
+the sixteen runs and audits to assess the fixed criteria before expanding to
+other budgets, graph families or adaptive thresholds. Tasks 210/220 and Stage B
+remain on hold. A real graph with membership change and a harder synthetic
+change/noise regime are separate subsequent evaluation questions.
+
+## 2026-12-23 — Draft E8b protocol: planted membership changes on a high-school contact backbone
+
+**Question.** Does the causal community-profile selector retain its advantage when
+changes occur gradually in a graph with a persistent, heterogeneous contact topology?
+Birth-30K has very high edge churn. The actual high-school sequence has fixed class
+labels, so it supplies a stability test and no reference movers. The semi-synthetic
+study provides known movers and controls how their contacts evolve. Its starting
+network is real; all later membership changes and contacts altered by the generator
+are simulated. The original observed-school results remain separate.
+
+**Backbone, chosen before any semi-synthetic method runs.** Use the first complete
+observed local day (zero-based daily snapshot 1) from the same SocioPatterns 2013
+high-school source and loader as the 16 December study. The source archive has
+SHA-256 `ecf4a90312c8d72057f72e936c366b470e63876da7db846300044795f045e2ea`.
+The selected day has 310 active students, 2,573 distinct undirected edges, nine
+classes, mean degree 16.60, and 2,036/2,573 edges within classes (0.7913).
+The hash of an initial snapshot reindexed to t0 with its class reference labels is
+`ae20185dde48e38b409fc47be68d6bfd1b02e8d0709076d310af0b0b2cc14fdf`, using
+`runner.manifest.dataset_hash` and an empty event list. All ten synthetic snapshots
+will have the same 310 raw student IDs. The observed school days have edge churn
+0.71–0.75; simply using those daily graphs and imposing new labels would leave high
+uncontrolled churn and potentially inconsistent labels. Begin from this one real
+graph and evolve it cumulatively. Synthetic step numbers do not represent observed
+calendar days. The dataset source and study are cited in the 16 December protocol;
+the proposed alternative benchmark designs are in `docs/real_network_options.md`.
+
+### Generation rule, fixed before implementation
+
+Generate t0–t9. At t0 keep the original graph and class reference. For each transition,
+copy the previous graph and previous reference memberships. Use independent random
+streams derived from (graph seed, transition, phase) for background swaps, movers,
+and membership-related swaps. Sample from sorted node and edge lists to make the
+generator reproducible. The streams must be independent of selection-method seeds,
+scores and results. No synthetic graph will depend on a clustering method's output.
+
+1. **Background contact change.** Let b be the nominal fraction of edges to
+   replace through background swaps. Request `floor(b × |E| / 2 + 0.5)` successful
+   double-edge swaps. Choose two disjoint existing edges uniformly at random and
+   randomly choose a cross-pairing of their endpoints. Accept a swap when it creates
+   neither a self-loop nor an already present edge. This noise is independent of
+   community labels. Allow up to 100 attempts per requested success, stopping the
+   phase at the requested count or the total attempt limit. Record the realised count.
+2. **Membership change.** Let f be the nominal fraction of movers. Choose
+   `2 × floor(f × n / 2 + 0.5)` distinct students in pairs from different current
+   reference classes. For each pair, sample the first remaining student uniformly
+   and the second uniformly from remaining students with a different current class.
+   Exchange their class memberships. This keeps the population, nine classes and
+   class sizes fixed. Movers are chosen without degree-based weighting. Membership
+   changes persist into the next step, and a student may move again in later steps.
+   The proposed 5%, 10% and 15% conditions give 16, 32 and 46 movers respectively
+   on 310 nodes, all within 50 selected slots at μ = 0.16. Verify counts exactly.
+3. **Partial contact adjustment.** Let a be the fraction of each mover's degree
+   requested as contact swaps. Process the movers in a seeded random order. For
+   each mover u, request `floor(a × degree(u) + 0.5)` successful swaps. Sample
+   an edge (u,v) where v is a non-mover outside u's new class. Sample a non-mover x
+   in u's new class, then an existing neighbour y of x who is also a non-mover.
+   With four distinct endpoints, replace (u,v) and (x,y) by (u,x) and (v,y) if both
+   new edges are absent. From the moving node's perspective this replaces one
+   outside-class contact by a within-class contact. Both swaps preserve every
+   endpoint's degree. Restricting the other three endpoints to non-movers prevents
+   interference with another mover's requested edge count. The partner edge swap
+   necessarily affects some non-movers' contacts too. If no feasible candidate
+   exists or the attempt limit of 100 times the requested count is reached, retain
+   the graph and record the shortfall. Do not add arbitrary edges to force the
+   target. Remaining edges persist. A partial adjustment may leave ambiguous
+   memberships. Retain these cases and measure the full-update reference quality.
+
+This rule preserves each student's degree and the total number of edges at every
+step. It provides a direct check on the possible degree confound from Birth-30K.
+It also creates observable membership changes through local rewiring, which can
+favour simple edge-change scores. The amount of evidence for the planted change
+is deliberately varied. The generator records every exchange pair, successful
+swap count, requested swap count, realised edge churn, per-node degree and within-
+class edge share. For each mover, report the share of neighbours in the destination
+class before and after the transition, and the share whose new class contains the
+largest number of their neighbours. These are diagnostics of the strength of the
+planted signal, not inputs to the selector.
+
+### Fixed experiment matrix
+
+| Condition | Nominal movers f | Mover contact swaps a | Background edge replacement b |
+| --- | ---: | ---: | ---: |
+| Few moves | 0.05 | 0.50 | 0.04 |
+| **Primary moderate moves** | **0.10** | **0.50** | **0.04** |
+| Many moves | 0.15 | 0.50 | 0.04 |
+| Weak membership signal | 0.10 | 0.25 | 0.04 |
+| Strong background noise | 0.10 | 0.50 | 0.20 |
+| Stability control | 0.00 | 0.00 | 0.20 |
+
+Report realised churn as the symmetric edge difference divided by edge union.
+The nominal b is a swap-count target, not a measurement of churn; repeated swaps
+can affect the same edges. A seed or condition will not be regenerated because of
+its realised mixing, full-update NMI or any method's scores. Use development graph
+seeds 601–603 for generator invariants, reproducibility and runner smoke tests.
+Use graph seeds 701–705 for the fixed evaluation. The same five seeds occur in all
+six conditions; the paired substreams make the movement choices comparable
+between conditions with equal f. These are five independent perturbation schedules
+conditional on the same school backbone, not five schools. Algorithm seed 101
+for all methods. Any method improvement based on these five test seeds requires
+new held-out perturbation schedules and preferably an additional real backbone.
+
+Compare four methods using the real-pilot settings in `configs/e8_highschool.yaml`
+(elbow k, k range 2–20, r = 20, PMI window 2, 100 iterations, λ = 0.2, β = 20,
+landmark fraction 0.5, retained promoted landmarks and fresh centre distances).
+Use NumPy float64 on CPU with one thread and the existing per-phase RNG scheme.
+Freeze the same factorisation and read-out settings for all four. Each method
+receives only `GraphSnapshot` nodes and edges, and its previous state. Reference
+memberships and move records belong to `EvalAnnotations` and evaluation files.
+
+| Method | Score | Selected budget after t0 |
+| --- | --- | ---: |
+| Causal profile | Community profile on its own previous predicted labels | 16% |
+| Causal Eq. 14 | Eq. 14 with the future terms removed | 16% |
+| Causal random | Seeded random | 16% |
+| Causal full update | Same profile configuration | 100% |
+
+All policies update all 310 students at t0. In the fixed-node sequence all three
+selective policies must update exactly 50 nodes per transition and full updating
+must update all 310. Check equal realised work and `available_at = t` before a
+paired comparison. The matrix comprises **120 CPU runs** (6 conditions × 5 graph
+seeds × 4 policies). Measure the development smoke-run wall time to estimate the
+local execution time before launching the evaluation. GPU time is unnecessary.
+
+### Measurements and decisions
+
+For every snapshot report NMI, ARI, NF1, modularity, updated rows, selected slots,
+mover precision and recall, missed-budget and missed-ranking counts, and phase
+timings. Report actual edge churn, class mixing, movement counts and realised
+swaps for the generated data. Evaluate clustering against the planted current
+membership labels. Use the independent edge-count Jensen–Shannon calculation to
+check profile scores and selected hits from the saved past predictions. As cheap
+selection diagnostics, also rank by unnormalised neighbour-set symmetric
+difference, neighbourhood Jaccard distance, degree and degree change, random,
+and profile with shuffled past predicted labels. Use the same eligible nodes and
+50-slot budget for each. No additional full runs are implied by these score probes.
+
+Primary summary is mean transition NMI (t1–t9) on the moderate-moves condition,
+with t9 NMI as the sustained-quality outcome. Compute paired differences within
+each of the five graph seeds for profile versus causal Eq. 14 and random.
+Pre-specify a meaningful selection gain as average paired NMI difference at least
++0.02 against each control and a positive difference against each on all five
+sequences. Use the same 0.02 quality-loss tolerance as Birth-30K for the profile
+relative to full updating, for both transition mean and t9 NMI on each sequence.
+Report absolute NMI and all paired deltas and the count of sequences meeting these
+criteria. A low full-update NMI indicates the planted labels can be difficult
+to recover with this factorisation even when every row is refreshed. The full
+reference is a comparison point, and a selective run can outperform it.
+
+Report the other four movement conditions separately by the same metrics and
+decision thresholds; do not combine them into the primary test or select the
+condition that favours the method. Compare mover recall and AP against the simple
+score controls and investigate any control scoring within 0.05 of the profile or
+better on either average. On the stability control with no movers, recall and AP
+are undefined. Report class agreement and stability over time; fixed-budget
+selection still updates 50 nodes even without membership movement. Compare the
+stability outcome with the real observed school pilot in its own context.
+
+Average transitions first, and then average the five paired sequence summaries.
+Report ranges and per-seed effects. All schedules share the one real starting
+graph; avoid a conclusion about the general population of real networks or
+claims of statistical significance from the five schedules. Timings are local
+CPU descriptions and do not establish paper-scale speedups. This protocol plants
+individual membership exchange only, with fixed community counts and sizes.
+Birth, death, merge and split tracking require a separate event-evaluation
+protocol. A weak result in one or more conditions is reportable evidence of
+where the causal score helps or fails.
+
+### Verification and stopping
+
+Before scientific runs, implement the generator as an explicit opt-in data source
+or equivalent reproducible driver. Verify stable IDs, class sizes, exact mover
+counts, symmetric simple edges, all degrees unchanged, independence from method
+predictions, and deterministic replay by graph seed. Store generated sequences,
+reference and generation settings separately from method inputs. Record the
+backbone and dataset hashes in run manifests, and verify paired methods share
+the same synthetic graph hash. Run causal contract tests and confirm the t0
+predictions match across the four policies. Audit independent profile scores and
+NMI from saved predictions. Run the frozen six-condition matrix, retaining failures
+and retrying technical errors with the same configuration. Stop after this matrix
+and report both improvements and failures. This work can proceed locally while
+the Birth-30K confirmation runs on TC1. The protocol is drafted only; no scientific
+semi-synthetic runs have started.

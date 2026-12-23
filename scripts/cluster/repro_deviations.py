@@ -101,8 +101,13 @@ PILOTS = {
     "ours_pmi_shift": OURS | {"eq14_mode": "pmi"},
 }
 VARIANTS |= PILOTS
-# Full-sequence causal pilot. Appended after the three-output diagnostics.
-CAUSAL_VARIANTS = {"ours_causal_profile": OURS | {"scorer": "profile"}}
+# Full-sequence causal pilot and matched confirmation controls. Appended after
+# the three-output diagnostics, keeping the profile task IDs unchanged.
+CAUSAL_VARIANTS = {
+    "ours_causal_profile": OURS | {"scorer": "profile"},
+    "ours_causal_eq14": OURS | {"scorer": "eq14"},
+    "ours_causal_random": OURS | {"scorer": "random"},
+}
 VARIANTS |= CAUSAL_VARIANTS
 
 
